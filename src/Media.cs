@@ -24,6 +24,7 @@ static class Media
     static string _track = "";
     static DateTimeOffset _seekAt;
 
+    public static int CoverSize { get; set; } = 192;
     public static Session? Session { get; private set; }
     public static GlobalSystemMediaTransportControlsSessionPlaybackInfo? Info { get; private set; }
     public static bool Playing { get; private set; }
@@ -156,7 +157,7 @@ static class Media
             var b = new BitmapImage();
             b.BeginInit();
             b.CacheOption = BitmapCacheOption.OnLoad;
-            b.DecodePixelHeight = 192;
+            b.DecodePixelHeight = CoverSize;
             b.StreamSource = ms;
             b.EndInit();
             b.Freeze();

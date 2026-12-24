@@ -10,8 +10,27 @@ static class AppVolume
     public static float? Change(string app, float step)
     {
         float? result = null;
+        foreach (var s in Sessions(app))
+        {
+            var v = (ISimpleAudioVolume)s;
+            if (result is null)
+            {
+                v.GetMasterVolume(out float now);
+                result = Math.Clamp((float)Math.Round(now + step, 2), 0, 1);
+            }
+            var ctx = Guid.Empty;
+            v.SetMasterVolume(result.Value, ref ctx);
+        }
+        return result;
+    }
+
+    /// <summary>Medidores de som do player, um por saida.</summary>
+    public static List<IAudioMeterInformation> Meters(string app) => Sessions(app).OfType<IAudioMeterInformation>().ToList();
+
+    static IEnumerable<object> Sessions(string app)
+    {
         var pids = Process.GetProcessesByName(app).Select(p => { using (p) return (uint)p.Id; }).ToHashSet();
-        if (pids.Count == 0) return null;
+        if (pids.Count == 0) yield break;
         var devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
         devices.EnumAudioEndpoints(0, 1, out var list);     // saidas de som ativas
         list.GetCount(out uint n);
@@ -26,17 +45,9 @@ static class AppVolume
             {
                 sessions.GetSession(i, out var s);
                 if (s is not IAudioSessionControl2 c || c.GetProcessId(out uint pid) < 0 || !pids.Contains(pid)) continue;
-                var v = (ISimpleAudioVolume)s;
-                if (result is null)
-                {
-                    v.GetMasterVolume(out float now);
-                    result = Math.Clamp((float)Math.Round(now + step, 2), 0, 1);
-                }
-                var ctx = Guid.Empty;
-                v.SetMasterVolume(result.Value, ref ctx);
+                yield return s;
             }
         }
-        return result;
     }
 
     [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator;
@@ -78,6 +89,9 @@ static class AppVolume
         [PreserveSig] int M8(); [PreserveSig] int M9(); [PreserveSig] int M10();
         [PreserveSig] int GetProcessId(out uint pid);
     }
+
+    [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IAudioMeterInformation { [PreserveSig] int GetPeakValue(out float v); }
 
     [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface ISimpleAudioVolume

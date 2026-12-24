@@ -551,8 +551,14 @@ public partial class MainWindow : Window
         }
         var hide = Choices(T("Hide when idle for", "Sumir sem tocar após"), v => Settings.HideAfter = v, (T("10 seconds", "10 segundos"), 10), (T("30 seconds", "30 segundos"), 30), (T("1 minute", "1 minuto"), 60), (T("Never", "Nunca"), 0));
         var where = Choices(T("Show on", "Mostrar em"), v => { Settings.Where = v; Place(); }, (T("All monitors", "Todos os monitores"), Where.Todos), (T("Primary only", "Só no principal"), Where.Principal), (T("Others only", "Só nos outros"), Where.Outros));
+        var backdrop = Choices(T("3D backdrop", "Fundo 3D"), v => { Settings.Backdrop = v; App.KeepBackdrop(); }, (T("Off", "Desligado"), Motion.Desligado), (T("Calm", "Calmo"), Motion.Calmo), (T("Strong", "Forte"), Motion.Forte), (T("Still", "Parado"), Motion.Parado));
+        var title = Choices(T("Title effect", "Efeito do título"), v => Settings.TitleFx = v, (T("Off", "Desligado"), TitleFx.Desligado), ("Neon", TitleFx.Neon), (T("Flame", "Chama"), TitleFx.Chama), (T("Glossy", "Cromado"), TitleFx.Cromado), (T("Change every track", "Trocar a cada música"), TitleFx.Rodizio));
+        var wall = Choices(T("Background", "Papel de parede"), v => { if (v == Scenery.Imagem && Settings.Scenery == v) Customize.PickImage(); else Customize.SetScenery(v); }, Customize.SceneryNames);
+        var video = Choices(T("Music video", "Clipe da música"), v => Settings.SetMany(new() { ["clipe"] = v ? null : "nao" }), (T("Show", "Mostrar"), true), (T("Off", "Desligado"), false));
+        var custom = new MenuItem { Header = T("Customize…", "Personalizar…") };
+        custom.Click += (_, _) => Customize.Open();
         Separator Line() => new() { Style = (Style)Resources["MenuLine"] };
-        ContextMenu = new ContextMenu { FontFamily = FontFamily, Style = (Style)Resources["Menu"], Placement = PlacementMode.Top, PlacementTarget = Pill, Items = { std, glass, Line(), color, preview, compact, others, keys, hide, where, Line(), reset, quit, Line(), credits } };
+        ContextMenu = new ContextMenu { FontFamily = FontFamily, Style = (Style)Resources["Menu"], Placement = PlacementMode.Top, PlacementTarget = Pill, Items = { std, glass, Line(), color, preview, compact, others, keys, hide, where, Line(), backdrop, wall, title, video, custom, Line(), reset, quit, Line(), credits } };
         foreach (var m in ContextMenu.Items.OfType<MenuItem>()) m.Style = (Style)Resources["MenuRow"];
         ContextMenu.Opened += (_, _) =>
         {
@@ -566,6 +572,12 @@ public partial class MainWindow : Window
             others.IsChecked = Settings.OtherPlayers;
             keys.IsChecked = Settings.Hotkeys;
             foreach (MenuItem row in hide.Items) row.IsChecked = (int)row.Tag == Settings.HideAfter;
+            foreach (MenuItem row in wall.Items) row.IsChecked = (Scenery)row.Tag == Settings.Scenery;
+            video.IsEnabled = wall.IsEnabled = Settings.Backdrop != Motion.Desligado;
+            foreach (MenuItem row in video.Items) row.IsChecked = (bool)row.Tag == Settings.Flag("clipe");
+            foreach (MenuItem row in title.Items) row.IsChecked = (TitleFx)row.Tag == Settings.TitleFx;
+            title.IsEnabled = Settings.Backdrop != Motion.Desligado;
+            foreach (MenuItem row in backdrop.Items) row.IsChecked = (Motion)row.Tag == Settings.Backdrop;
             foreach (MenuItem row in where.Items) row.IsChecked = (Where)row.Tag == Settings.Where;
         };
     }
@@ -646,8 +658,11 @@ public partial class MainWindow : Window
     /// <summary>Tamanho da pilula conforme o titulo, o modo compacto e o espaco livre na barra.</summary>
     void FitWidth()
     {
-        bool wantCompact = Settings.Compact && !_over;
-        var key = $"{SongTitle.Text}|{Artist.Text}|{_small}|{_look}|{FontFamily.Source}|{wantCompact}|{_room:0}";
+        // com o fundo 3D, ele aparece atraves da barra e parece um monte de icones: a medida do espaco nao vale.
+        // la o player grande ja esta na tela, entao aqui fica o compacto, nunca so a capa
+        bool wall = _bar == 0 && Settings.Backdrop != Motion.Desligado;
+        bool wantCompact = (Settings.Compact || wall) && !_over;
+        var key = $"{SongTitle.Text}|{Artist.Text}|{_small}|{_look}|{FontFamily.Source}|{wantCompact}|{wall}|{_room:0}";
         if (key == _fit) return;
         _fit = key;
 
@@ -656,7 +671,10 @@ public partial class MainWindow : Window
         double want = Math.Max(Measure(SongTitle), ArtistRow.Visibility == Visibility.Visible ? Measure(Artist) : 0) + 1;
         double text = Math.Clamp(want, 50, MaxWide - rest);
         if (rest + text > _room) text = Math.Max(50, _room - rest);     // primeiro encurta o texto
-        _level = !wantCompact && rest + text <= _room ? Level.Full : compact <= _room ? Level.Compact : Level.Disc;
+        _level = !wantCompact && rest + text <= _room ? Level.Full : wall || compact <= _room ? Level.Compact : Level.Disc;
+#if DEBUG
+        Console.WriteLine($"[{_bar}] NIVEL {_level} espaco {_room:0} mouse {_over}"); Console.Out.Flush();
+#endif
 
         SongTitle.MaxWidth = Artist.MaxWidth = Texts.Width = text;
         _wide = _level switch { Level.Full => rest + text, Level.Compact => compact, _ => _small };

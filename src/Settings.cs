@@ -6,6 +6,14 @@ enum Look { Padrao, Glass }
 
 enum Where { Todos, Principal, Outros }
 
+/// <summary>Fundo 3D: desligado ou quanto ele se mexe.</summary>
+enum Motion { Desligado, Calmo, Forte, Parado }
+
+/// <summary>Efeito no nome da musica, no fundo 3D. Rodizio troca a cada musica.</summary>
+enum TitleFx { Desligado, Neon, Chama, Cromado, Rodizio }
+
+enum Scenery { Paisagem, Imagem, Capa, Original }
+
 /// <summary>settings.ini ao lado do programa. O widget aberto percebe a mudanca sozinho.</summary>
 static class Settings
 {
@@ -17,23 +25,54 @@ static class Settings
     static Dictionary<string, string> Read()
     {
         var time = File.GetLastWriteTimeUtc(FilePath);
-        if (time != _time) (_time, _cache) = (time, Load());
+        if (time != _time && Load() is { } all) (_time, _cache) = (time, all);
         return _cache;
     }
 
-    static Dictionary<string, string> Load()
+    /// <summary>null quando o arquivo existe mas esta ocupado: quem chama fica com o que ja sabia.</summary>
+    static Dictionary<string, string>? Load()
     {
-        try { return File.ReadAllLines(FilePath).Select(l => l.Split('=', 2)).Where(p => p.Length == 2).ToDictionary(p => p[0].Trim(), p => p[1].Trim()); }
-        catch { return []; }
+        try
+        {
+            var all = new Dictionary<string, string>();
+            foreach (var p in File.ReadAllLines(FilePath).Select(l => l.Split('=', 2)).Where(p => p.Length == 2)) all[p[0].Trim()] = p[1].Trim();
+            return all;
+        }
+        catch (FileNotFoundException) { return []; }
+        catch { return null; }
     }
 
-    static void Set(string key, string? value)
+    static void Set(string key, string? value) => SetMany(new() { [key] = value });
+
+    /// <summary>O widget e o fundo gravam o mesmo arquivo: um de cada vez, e o arquivo novo entra inteiro no lugar do antigo.</summary>
+    public static void SetMany(Dictionary<string, string?> values)
     {
-        var all = new Dictionary<string, string>(Load());
-        if (value is null) all.Remove(key); else all[key] = value;
-        try { File.WriteAllLines(FilePath, all.Select(p => $"{p.Key}={p.Value}")); } catch { }
+        using var turn = new Mutex(false, "SpotifyBarWidget.settings");
+        bool mine = false;
+        try
+        {
+            try { mine = turn.WaitOne(1000); } catch (AbandonedMutexException) { mine = true; }
+            for (int i = 0; mine && i < 10; i++, Thread.Sleep(15))
+            {
+                if (Load() is not { } all) continue;
+                foreach (var (key, value) in values) if (value is null) all.Remove(key); else all[key] = value.ReplaceLineEndings(" ");
+                try
+                {
+                    File.WriteAllLines(FilePath + ".novo", all.Select(p => $"{p.Key}={p.Value}"));
+                    File.Move(FilePath + ".novo", FilePath, true);
+                    break;
+                }
+                catch { }
+            }
+        }
+        finally { if (mine) turn.ReleaseMutex(); }
         _time = DateTime.MinValue;
     }
+
+    public static string Text(string key) => Read().GetValueOrDefault(key) ?? "";
+    public static bool Flag(string key) => Text(key) != "nao";
+    public static int Num(string key, int normal, int min, int max) => int.TryParse(Text(key), out var v) ? Math.Clamp(v, min, max) : normal;
+    public static T Pick<T>(string key, T normal) where T : struct, Enum => Enum.TryParse<T>(Text(key), true, out var v) && Enum.IsDefined(v) ? v : normal;
 
     public static Look Look
     {
@@ -90,6 +129,38 @@ static class Settings
     {
         get => Enum.TryParse<Where>(Read().GetValueOrDefault("monitores"), true, out var v) ? v : Where.Todos;
         set => Set("monitores", value.ToString().ToLowerInvariant());
+    }
+
+    public static Motion Backdrop
+    {
+        get => Enum.TryParse<Motion>(Read().GetValueOrDefault("fundo"), true, out var v) ? v : Motion.Desligado;
+        set => Set("fundo", value.ToString().ToLowerInvariant());
+    }
+
+    /// <summary>O que aparece atras do painel. O papel de parede do Windows nunca e trocado.</summary>
+    public static Scenery Scenery
+    {
+        get => Enum.TryParse<Scenery>(Read().GetValueOrDefault("fundo_tipo"), true, out var v) ? v : Scenery.Paisagem;
+        set => Set("fundo_tipo", value.ToString().ToLowerInvariant());
+    }
+
+    public static TitleFx TitleFx
+    {
+        get => Enum.TryParse<TitleFx>(Read().GetValueOrDefault("fundo_efeito"), true, out var v) ? v : TitleFx.Rodizio;
+        set => Set("fundo_efeito", value.ToString().ToLowerInvariant());
+    }
+
+    public static string? SceneryFile
+    {
+        get => Read().GetValueOrDefault("fundo_imagem");
+        set => Set("fundo_imagem", value);
+    }
+
+    /// <summary>Centro do painel no monitor, se o usuario arrastou.</summary>
+    public static (int X, int Y)? BackdropPlace
+    {
+        get => Read().GetValueOrDefault("fundo_lugar")?.Split(',') is [var x, var y] && int.TryParse(x, out var a) && int.TryParse(y, out var b) ? (a, b) : null;
+        set => Set("fundo_lugar", value is { } v ? $"{v.X},{v.Y}" : null);
     }
 
     static string OffsetKey(int bar) => bar == 0 ? "posicao" : $"posicao{bar + 1}";
