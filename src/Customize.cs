@@ -48,12 +48,12 @@ sealed class Customize : Window
 
     void Build()
     {
-        _list.Children.Add(new TextBlock { Text = T("Changes show on the desktop right away. Minimize other windows to watch them.", "As mudanças aparecem na hora na área de trabalho. Minimize as outras janelas para acompanhar."), TextWrapping = TextWrapping.Wrap, Opacity = 0.7, Margin = new Thickness(0, 8, 0, 0) });
+        _list.Children.Add(new TextBlock { Text = T("With the 3D backdrop on, changes show on the desktop right away. Minimize other windows to watch them.", "Com o fundo 3D ligado, as mudanças aparecem na hora na área de trabalho. Minimize as outras janelas para acompanhar."), TextWrapping = TextWrapping.Wrap, Opacity = 0.7, Margin = new Thickness(0, 8, 0, 0) });
 
         Head(T("General", "Geral"));
-        Choice(T("3D backdrop", "Fundo 3D"), () => Settings.Backdrop, v => { Settings.Backdrop = v; App.KeepBackdrop(); }, (T("Off", "Desligado"), Motion.Desligado), (T("Calm", "Calmo"), Motion.Calmo), (T("Strong", "Forte"), Motion.Forte), (T("Still", "Parado"), Motion.Parado));
+        Choice(T("3D backdrop", "Fundo 3D"), () => Settings.Backdrop, v => { Settings.Backdrop = v; App.KeepBackdrop(true); }, (T("Off", "Desligado"), Motion.Desligado), (T("Calm", "Calmo"), Motion.Calmo), (T("Strong", "Forte"), Motion.Forte), (T("Still", "Parado"), Motion.Parado));
         ColorRow();
-        Push(T("Center everything", "Centralizar tudo"), () => Clear("fundo_lugar", "nome_x", "nome_y"));
+        Push(T("Reset positions", "Voltar tudo ao lugar padrão"), () => Clear("fundo_lugar", "nome_x", "nome_y"));
 
         Head(T("Background", "Papel de parede"));
         Choice(T("Type", "Tipo"), () => Settings.Scenery, SetScenery, SceneryNames);
@@ -63,6 +63,7 @@ sealed class Customize : Window
         Number(T("Blur", "Desfocar"), "fundo_desfoque", 0, 0, 100);
 
         Head(T("Track title", "Nome da música"));
+        Note(T("With the effect off, the title, ring and spheres are hidden.", "Com o efeito desligado, o nome, o anel e as esferas somem."));
         Choice(T("Effect", "Efeito"), () => Settings.TitleFx, v => Settings.TitleFx = v, (T("Off", "Desligado"), TitleFx.Desligado), ("Neon", TitleFx.Neon), (T("Flame", "Chama"), TitleFx.Chama), (T("Glossy", "Cromado"), TitleFx.Cromado), (T("Change every track", "Trocar a cada música"), TitleFx.Rodizio));
         Number(T("Size", "Tamanho"), "nome_tamanho", 100, 50, 130);
         Number(T("Left / right", "Esquerda / direita"), "nome_x", 0, -50, 50);
@@ -74,7 +75,7 @@ sealed class Customize : Window
         Write(T("Ring text", "Texto do anel"), "anel_texto", T("Empty: artist and album", "Vazio: artista e álbum"), 60);
 
         Head(T("Music video", "Clipe da música"));
-        Note(T("The full video shows here while Spotify plays it: choose Switch to video in Spotify and keep its window open, not minimized. For a sharp picture, Spotify's miniplayer opens by itself and stays out of sight. Otherwise a preview of about 30 seconds plays, from Spotify or Apple Music, when there is one.", "O clipe inteiro aparece aqui enquanto o Spotify o toca: escolha Mudar para vídeo no Spotify e deixe a janela dele aberta, sem minimizar. Para a imagem ficar nítida, o miniplayer do Spotify abre sozinho e fica fora da vista. Sem isso, entra uma prévia de uns 30 segundos, do Spotify ou da Apple Music, quando houver."));
+        Note(T("The full video shows here while Spotify plays it: choose Switch to video in Spotify and keep its window open, not minimized. For a sharp picture, Spotify's miniplayer opens by itself and stays out of sight. Otherwise a preview of about 30 seconds plays, from Spotify or Apple Music, when there is one. With the backdrop on Still, no video plays.", "O clipe inteiro aparece aqui enquanto o Spotify o toca: escolha Mudar para vídeo no Spotify e deixe a janela dele aberta, sem minimizar. Para a imagem ficar nítida, o miniplayer do Spotify abre sozinho e fica fora da vista. Sem isso, entra uma prévia de uns 30 segundos, do Spotify ou da Apple Music, quando houver. Com o fundo Parado, nenhum clipe toca."));
         Switch(T("Show videos", "Mostrar clipes"), "clipe");
         Number(T("Darken", "Escurecer"), "clipe_escurecer", 72, 0, 90);
         Number(T("Album color", "Cor da capa"), "clipe_cor", 20, 0, 100);
@@ -92,7 +93,7 @@ sealed class Customize : Window
 
         var reset = Push(T("Restore defaults", "Restaurar o padrão"), () => Clear(Design.Keys));
         reset.Margin = new Thickness(0, 28, 0, 0);
-        Note(T("Keeps your background and picture.", "Mantém o seu papel de parede e a sua imagem."));
+        Note(T("Keeps your background, your picture and whether videos show.", "Mantém o papel de parede, a sua imagem e a escolha de mostrar clipes."));
     }
 
     // ---------- fundo, tambem usado pelo menu do widget ----------
@@ -159,7 +160,7 @@ sealed class Customize : Window
     void Row(string name, FrameworkElement control)
     {
         var g = new Grid { MinHeight = 32, Margin = new Thickness(0, 8, 0, 0), ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(148) }, new ColumnDefinition() } };
-        g.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
+        g.Children.Add(new TextBlock { Text = name, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
         control.VerticalAlignment = VerticalAlignment.Center;
         System.Windows.Automation.AutomationProperties.SetName(control, name);
         Grid.SetColumn(control, 1);
@@ -173,6 +174,8 @@ sealed class Customize : Window
         foreach (var (n, _) in all) box.Items.Add(n);
         _load.Add(() => box.SelectedIndex = Array.FindIndex(all, a => a.Value.Equals(get())));
         box.SelectionChanged += (_, _) => { if (!_loading && box.SelectedIndex >= 0) set(all[box.SelectedIndex].Value); };
+        // a roda do mouse rola a janela; nao troca a opcao sem querer
+        box.PreviewMouseWheel += (_, e) => { if (box.IsDropDownOpen) return; e.Handled = true; _list.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = MouseWheelEvent }); };
         Row(name, box);
     }
 
@@ -218,7 +221,7 @@ sealed class Customize : Window
     {
         var auto = new CheckBox { Content = T("From the album art", "A cor da capa"), HorizontalAlignment = HorizontalAlignment.Left };
         var dots = new UniformGrid { Rows = 1, Margin = new Thickness(0, 4, 0, 0) };
-        var code = new TextBox { MaxLength = 7, Margin = new Thickness(0, 8, 0, 0) };
+        var code = new TextBox { MaxLength = 7, ToolTip = T("Color code, such as #8B5CF6", "Código da cor, como #8B5CF6"), Margin = new Thickness(0, 8, 0, 0) };
         System.Windows.Automation.AutomationProperties.SetName(code, T("Color code", "Código da cor"));
         var marks = new List<(string Hex, Ellipse Dot)>();
         void Mark(string now)

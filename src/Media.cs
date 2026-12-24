@@ -22,6 +22,9 @@ static class Media
     static List<Session> _all = [];
     static bool _busy, _again, _readTrack;
     static string _track = "";
+    static string? _id, _owner;                 // player atual; player dono do titulo e da capa guardados
+    static volatile bool _list;
+    static double _rate = 1;
     static DateTimeOffset _seekAt;
 
     public static int CoverSize { get; set; } = 192;
@@ -37,7 +40,11 @@ static class Media
     public static TimeSpan Position { get; private set; }
     public static TimeSpan End { get; private set; }
     public static DateTimeOffset PositionAt { get; private set; }
-    public static bool IsSpotify => Session is null || Spotify(Session);
+    public static bool IsSpotify => _id is null || _id.Contains("spotify", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>0 a 1: quanto da musica ja tocou agora; 0 quando nao ha duracao (ao vivo).</summary>
+    public static double Part => End <= TimeSpan.Zero ? 0
+        : Math.Clamp((Position.TotalSeconds + (Playing ? (DateTimeOffset.Now - PositionAt).TotalSeconds * _rate : 0)) / End.TotalSeconds, 0, 1);
 
     /// <summary>true quando a musica ou a capa mudou; false quando so o estado mudou.</summary>
     public static event Action<bool>? Changed;
@@ -52,7 +59,7 @@ static class Media
             try { _manager = await Manager.RequestAsync(); }
             catch { await Task.Delay(3000); }
         }
-        _manager.SessionsChanged += (_, _) => Later(true);
+        _manager.SessionsChanged += (_, _) => { _list = true; Later(true); };
         Safety.Start();
         Refresh();
     }
@@ -73,6 +80,9 @@ static class Media
 #else
     static bool Ours(Session s) => Settings.OtherPlayers || Spotify(s);
 #endif
+
+    /// <summary>Um player que fechou no meio da leitura nao pode atrapalhar os outros.</summary>
+    static bool Live(Session s) { try { return s.GetPlaybackInfo()?.PlaybackStatus == Status.Playing; } catch { return false; } }
 
     static void Watch()
     {
@@ -100,18 +110,22 @@ static class Media
         try
         {
             var now = _manager.GetSessions();
-            if (!now.Select(s => s.SourceAppUserModelId).SequenceEqual(_all.Select(s => s.SourceAppUserModelId)) || Info is null) Watch();
+            if (!now.Select(s => s.SourceAppUserModelId).SequenceEqual(_all.Select(s => s.SourceAppUserModelId)) || Info is null || _list) { _list = false; Watch(); }
 
             // Spotify tocando; outro player tocando; o que tocou por ultimo; Spotify parado
             var mine = _all.Where(Ours).ToList();
-            var live = mine.Where(s => s.GetPlaybackInfo()?.PlaybackStatus == Status.Playing).ToList();
-            var last = Session?.SourceAppUserModelId;
+            var live = mine.Where(Live).ToList();
+            var last = _id;
             var next = live.FirstOrDefault(Spotify) ?? live.FirstOrDefault(s => s.SourceAppUserModelId == last) ?? live.FirstOrDefault()
                 ?? mine.FirstOrDefault(s => s.SourceAppUserModelId == last) ?? mine.FirstOrDefault(Spotify);
-            if (next?.SourceAppUserModelId != last) (_readTrack, _seekAt) = (true, default);
-            Session = next;
+            var id = next?.SourceAppUserModelId;
+            if (id != last) (_readTrack, _seekAt) = (true, default);
+            // o titulo e a capa de um player nunca ficam no lugar dos de outro
+            if (id is not null && id != _owner) (_owner, _track, Title, Artist, Album, Cover, Color) = (id, "", "", "", "", null, null);
+            (Session, _id) = (next, id);
             Info = next?.GetPlaybackInfo();
             Playing = Info?.PlaybackStatus == Status.Playing;
+            _rate = Info?.PlaybackRate is > 0 and var r ? r : 1;
             if (Playing) LastPlay = DateTime.UtcNow;
             if (next is not null)
             {
@@ -122,25 +136,28 @@ static class Media
                 if (_readTrack)
                 {
                     _readTrack = false;
-                    track = await ReadTrack(next);
+                    try { track = await ReadTrack(next); } catch { _readTrack = true; }      // sem titulo agora: tenta de novo no proximo aviso
                 }
             }
         }
-        catch { Session = null; Info = null; Playing = false; }      // o player fechou no meio da leitura
+        catch { Session = null; _id = null; Info = null; Playing = false; }      // o player fechou no meio da leitura
         finally { _busy = false; }
-        Changed?.Invoke(track);
+        // um erro ao desenhar nao pode fechar o programa nem parar as outras barras
+        foreach (Action<bool> show in Changed?.GetInvocationList() ?? []) try { show(track); } catch (Exception e) { ErrorLog.Write("media: changed", e); }
         if (_again) { _again = false; Refresh(); }
     }
 
+    static readonly TimeSpan Limit = TimeSpan.FromSeconds(3);       // um player que fechou pode nunca responder
+
     static async Task<bool> ReadTrack(Session s)
     {
-        var p = await s.TryGetMediaPropertiesAsync();
+        var p = await s.TryGetMediaPropertiesAsync().AsTask().WaitAsync(Limit);
         if (p is null || string.IsNullOrEmpty(p.Title)) return false;
         var id = p.Title + "\n" + p.Artist;
         if (id != _track) { CoverAgain.Stop(); CoverAgain.Start(); }
         _track = id;
         (Title, Artist, Album) = (p.Title, p.Artist, p.AlbumTitle);
-        Cover = await ReadCover(p);
+        try { Cover = await ReadCover(p).WaitAsync(Limit); } catch (TimeoutException) { Cover = null; }
         Color = Cover is null ? null : CoverColor.Of(Cover);
         return true;
     }
@@ -187,10 +204,9 @@ static class Media
     /// <summary>Nome do processo do player atual, para o volume e para trazer a janela; null se nao der para saber.</summary>
     public static string? ProcessName()
     {
-        if (Session is null) return null;
-        var id = Session.SourceAppUserModelId;
+        if (_id is not { } id) return null;
 #if !DEBUG
-        if (Spotify(Session)) return "Spotify";
+        if (IsSpotify) return "Spotify";
 #endif
         foreach (var (key, name) in new[] { ("opera", "opera"), ("chrome", "chrome"), ("edge", "msedge"), ("brave", "brave"), ("firefox", "firefox"), ("308046B0AF4A39CB", "firefox"), ("vivaldi", "vivaldi"), ("ZuneMusic", "Microsoft.Media.Player") })
             if (id.Contains(key, StringComparison.OrdinalIgnoreCase)) return name;

@@ -21,9 +21,13 @@ static class Settings
 
     static Dictionary<string, string> _cache = [];
     static DateTime _time = DateTime.MinValue;
+    static long _seen;
 
     static Dictionary<string, string> Read()
     {
+        // o fundo le umas 25 opcoes de cada vez: olha o disco uma vez so
+        if (_time != DateTime.MinValue && Environment.TickCount64 - _seen < 50) return _cache;
+        _seen = Environment.TickCount64;
         var time = File.GetLastWriteTimeUtc(FilePath);
         if (time != _time && Load() is { } all) (_time, _cache) = (time, all);
         return _cache;
@@ -47,12 +51,14 @@ static class Settings
     /// <summary>O widget e o fundo gravam o mesmo arquivo: um de cada vez, e o arquivo novo entra inteiro no lugar do antigo.</summary>
     public static void SetMany(Dictionary<string, string?> values)
     {
-        using var turn = new Mutex(false, "SpotifyBarWidget.settings");
-        bool mine = false;
+        Mutex? turn = null;
+        bool mine = false, saved = false;
+        Exception? why = null;
         try
         {
-            try { mine = turn.WaitOne(1000); } catch (AbandonedMutexException) { mine = true; }
-            for (int i = 0; mine && i < 10; i++, Thread.Sleep(15))
+            // sem acesso: outra copia roda como administrador; grava mesmo assim
+            try { turn = new Mutex(false, "SpotifyBarWidget.settings"); mine = turn.WaitOne(1000); } catch (AbandonedMutexException) { mine = true; } catch (UnauthorizedAccessException) { }
+            for (int i = 0; (mine || turn is null) && i < 10; i++, Thread.Sleep(15))
             {
                 if (Load() is not { } all) continue;
                 foreach (var (key, value) in values) if (value is null) all.Remove(key); else all[key] = value.ReplaceLineEndings(" ");
@@ -60,12 +66,14 @@ static class Settings
                 {
                     File.WriteAllLines(FilePath + ".novo", all.Select(p => $"{p.Key}={p.Value}"));
                     File.Move(FilePath + ".novo", FilePath, true);
+                    saved = true;
                     break;
                 }
-                catch { }
+                catch (Exception e) { why = e; }
             }
         }
-        finally { if (mine) turn.ReleaseMutex(); }
+        finally { if (mine) turn!.ReleaseMutex(); turn?.Dispose(); }
+        if (!saved) ErrorLog.Write("settings.ini was not saved", why);
         _time = DateTime.MinValue;
     }
 
@@ -127,26 +135,26 @@ static class Settings
     /// <summary>Em quais barras o widget aparece.</summary>
     public static Where Where
     {
-        get => Enum.TryParse<Where>(Read().GetValueOrDefault("monitores"), true, out var v) ? v : Where.Todos;
+        get => Pick("monitores", Where.Todos);
         set => Set("monitores", value.ToString().ToLowerInvariant());
     }
 
     public static Motion Backdrop
     {
-        get => Enum.TryParse<Motion>(Read().GetValueOrDefault("fundo"), true, out var v) ? v : Motion.Desligado;
+        get => Pick("fundo", Motion.Desligado);
         set => Set("fundo", value.ToString().ToLowerInvariant());
     }
 
     /// <summary>O que aparece atras do painel. O papel de parede do Windows nunca e trocado.</summary>
     public static Scenery Scenery
     {
-        get => Enum.TryParse<Scenery>(Read().GetValueOrDefault("fundo_tipo"), true, out var v) ? v : Scenery.Paisagem;
+        get => Pick("fundo_tipo", Scenery.Paisagem);
         set => Set("fundo_tipo", value.ToString().ToLowerInvariant());
     }
 
     public static TitleFx TitleFx
     {
-        get => Enum.TryParse<TitleFx>(Read().GetValueOrDefault("fundo_efeito"), true, out var v) ? v : TitleFx.Rodizio;
+        get => Pick("fundo_efeito", TitleFx.Rodizio);
         set => Set("fundo_efeito", value.ToString().ToLowerInvariant());
     }
 

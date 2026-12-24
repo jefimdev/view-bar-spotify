@@ -39,12 +39,17 @@ static class Videos
         _busy = true;
         try
         {
-            var id = await Task.Run(() => Playing(title));
+            string? id = null;
+            try { id = await Task.Run(() => Playing(title)); } catch { }      // programa antigo, sem o comando ou bloqueado: vale a Apple
             bool video = false;
             if (id is not null)
             {
-                using var info = JsonDocument.Parse(await Web.GetStringAsync("https://open.spotify.com/oembed?url=https://open.spotify.com/track/" + id));
-                video = info.RootElement.GetProperty("type").GetString() == "video";
+                using var info = await Web.GetAsync("https://open.spotify.com/oembed?url=https://open.spotify.com/track/" + id);
+                if (info.StatusCode != System.Net.HttpStatusCode.NotFound)
+                {
+                    using var json = JsonDocument.Parse(await info.EnsureSuccessStatusCode().Content.ReadAsStringAsync());
+                    video = json.RootElement.GetProperty("type").GetString() == "video";
+                }
             }
             // o Spotify disse que nao tem, ou nao soube dizer qual e a musica
             if (video) Known[key] = id!;
@@ -68,17 +73,20 @@ static class Videos
         // o mesmo clipe pode estar em mais de uma resolucao: fica a maior
         var best = "";
         static int Wide(string url) => url.Length == 0 ? -1 : Regex.Match(url, @"\.(\d{3,4})[wx]") is { Success: true } m ? int.Parse(m.Groups[1].Value) : 0;
+        // na segunda volta basta um dos artistas: o Spotify informa todos, a Apple as vezes so o principal
+        for (int turn = 0; turn < 2 && best.Length == 0; turn++)
         foreach (var v in found.RootElement.GetProperty("results").EnumerateArray())
         {
             string Get(string key) => v.TryGetProperty(key, out var s) ? s.GetString() ?? "" : "";
-            if (Plain(Short(Get("trackName"))) != name || !(" " + Plain(Get("artistName")) + " ").Contains(" " + who + " ")) continue;
+            string by = Plain(Get("artistName"));
+            if (Plain(Short(Get("trackName"))) != name || by.Length == 0 || !(turn == 0 ? $" {by} ".Contains($" {who} ") : $" {who} ".Contains($" {by} "))) continue;
             if (Uri.TryCreate(Get("previewUrl"), UriKind.Absolute, out var url) && url.Scheme == "https" && url.Host.EndsWith(".apple.com") && Wide(url.AbsoluteUri) > Wide(best)) best = url.AbsoluteUri;
         }
         return best;
     }
 
     /// <summary>Titulo sem o que nao muda a gravacao: participacoes, "clipe oficial", ano da remasterizacao.</summary>
-    static string Short(string s) => Regex.Replace(Regex.Replace(s, @"\s*[\(\[](?:feat|ft|with|com|part|official|oficial|clipe oficial|video|v[ií]deo|music video|4k|hd|explicit|(?:\d{4} )?remaster)[^\)\]]*[\)\]]", "", RegexOptions.IgnoreCase), @"\s+-\s+(?:\d{4} )?remaster.*$", "", RegexOptions.IgnoreCase).Trim();
+    static string Short(string s) => Regex.Replace(Regex.Replace(s, @"\s*[\(\[](?![^\)\]]*\b(?:remix|mix|live|ao vivo|acoustic|ac[uú]stic[oa])\b)(?:(?:feat|ft|with|com|part(?!\.?\s*(?:\d|[ivx]+\b))|official|oficial|clipe oficial|v[ií]deo|music video|4k|hd|explicit)\b|(?:\d{4} )?remaster)[^\)\]]*[\)\]]", "", RegexOptions.IgnoreCase), @"\s+-\s+(?:\d{4} )?remaster.*$", "", RegexOptions.IgnoreCase).Trim();
 
     /// <summary>So letras e numeros, minusculos e sem acento.</summary>
     static string Plain(string s) => Regex.Replace(new string([.. s.ToLowerInvariant().Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)]), @"[^\p{L}\p{N}]+", " ").Trim();
@@ -96,7 +104,7 @@ static class Videos
             var now = json.RootElement.GetProperty("currently_playing");
             var uri = now.GetProperty("uri").GetString() ?? "";
             const string track = "spotify:track:";
-            return uri.StartsWith(track) && uri.Length == track.Length + 22 && (now.GetProperty("description").GetString() ?? "").StartsWith(title, StringComparison.OrdinalIgnoreCase) ? uri[track.Length..] : null;
+            return Regex.IsMatch(uri, "^spotify:track:[A-Za-z0-9]{22}\\z") && (now.GetProperty("description").GetString() ?? "").StartsWith(title, StringComparison.OrdinalIgnoreCase) ? uri[track.Length..] : null;
         }
         finally { try { if (!p.HasExited) p.Kill(); } catch { } }
     }

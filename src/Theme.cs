@@ -42,7 +42,25 @@ record Theme(Color Bg, Color Line, Color Hover, Color Accent, Color Text, Color 
     static Color Mix(Color a, Color b, double t) => Color.FromRgb((byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
 
     /// <summary>Muda quando a aparencia da barra muda.</summary>
-    public static string Stamp() => string.Join("|", Read("style.txt"), Read("colors.txt"), Read("ui-font.txt"), OxidLight());
+    public static string Stamp() => string.Join("|", Current(), Read("corners.txt"), Read("ui-font.txt"), OxidLight());
+
+    static bool Light(string value, int normal) => Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", value, normal) is int v && v != 0;
+
+    /// <summary>Estilo e cores na tela agora: os escolhidos, o par de "seguir o Windows" ou, sem a barra do WinRust, os da barra do Windows.</summary>
+    static (string Style, string Colors) Current()
+    {
+        if (!Native.WinRust) return (Light("SystemUsesLightTheme", 0) ? "win11-light" : "win11-dark", "");
+        var names = Read("windows-looks.txt").Split('\n').Select(l => l.TrimEnd('\r').Split('=', 2)).Where(p => p.Length == 2).ToArray();
+        // tab + nome = estilo pronto; sem tab = aparencia salva em themes.txt (nome, estilo, opacidade, cores)
+        (string, string)? Find(string key)
+        {
+            var name = names.LastOrDefault(p => p[0] == key)?[1] ?? "";
+            if (name.StartsWith('\t')) return Palettes.ContainsKey(name[1..]) ? (name[1..], "") : null;
+            return Read("themes.txt").Split('\n').Select(l => l.TrimEnd('\r').Split('\t')).FirstOrDefault(p => name != "" && p.Length >= 3 && p[0] == name) is { } t ? (t[1], t.Length > 3 ? t[3] : "") : null;
+        }
+        if (Find("light") is { } light && Find("dark") is { } dark) return Light("AppsUseLightTheme", 1) ? light : dark;
+        return (Read("style.txt"), Read("colors.txt"));
+    }
 
     static bool OxidLight()
     {
@@ -51,20 +69,21 @@ record Theme(Color Bg, Color Line, Color Hover, Color Accent, Color Text, Color 
         {
             "appearance=0" => true,
             "appearance=1" => false,
-            _ => Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 0) is int v && v != 0,
+            _ => Light("AppsUseLightTheme", 0),
         };
     }
 
     public static Theme Load()
     {
-        var style = Read("style.txt").ToLowerInvariant();
+        var (style, colors) = Current();
+        style = style.Trim().ToLowerInvariant();
         if (style == "macos") style = "oxid";
         if (!Palettes.ContainsKey(style)) style = "normal";
-        bool square = style is "terminal" or "win98";
+        bool square = style == "win98" || Read("corners.txt") switch { "round" => false, "square" => true, _ => style == "terminal" };
         var p = Palettes[style == "oxid" && OxidLight() ? "oxid-light" : style].Split(' ').Select(Hex).ToArray();
 
         var own = new Color?[6];
-        foreach (var part in Read("colors.txt").Split('\n', ';'))
+        foreach (var part in colors.Split('\n', ';'))
         {
             var kv = part.Split('=');
             int i = kv.Length == 2 ? Array.IndexOf(Names, kv[0].Trim()) : -1;

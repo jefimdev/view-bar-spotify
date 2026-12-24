@@ -9,20 +9,37 @@ static class Hotkeys
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
 
+    [DllImport("user32.dll")] static extern int GetKeyboardLayoutList(int n, IntPtr[]? list);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ToUnicodeEx(uint vk, uint scan, byte[] keys, [Out] char[] text, int n, uint flags, IntPtr layout);
+
+    /// <summary>Ctrl+Alt e o AltGr: em alguns teclados (polones, tcheco...) ele escreve uma letra com esta tecla, e um atalho a bloquearia.</summary>
+    public static bool Types(System.Windows.Input.Key key)
+    {
+        var all = new IntPtr[GetKeyboardLayoutList(0, null)];
+        GetKeyboardLayoutList(all.Length, all);
+        var held = new byte[256];
+        held[0x11] = held[0x12] = held[0xA2] = held[0xA5] = 0x80;
+        uint vk = (uint)System.Windows.Input.KeyInterop.VirtualKeyFromKey(key);
+        return all.Any(l => ToUnicodeEx(vk, 0, held, new char[8], 8, 4, l) != 0);
+    }
+
     static HwndSource? _window;
     static readonly List<Action> Actions = [];
     public static int Registered { get; private set; }
+    /// <summary>Atalhos que o Windows recusou: ja usados por outro programa ou mal escritos.</summary>
+    public static readonly List<string> Refused = [];
 
     public static void Start(params (string Keys, Action Run)[] all)
     {
         Stop();
+        Refused.Clear();
         if (!Settings.Hotkeys) return;
         _window = new HwndSource(new HwndSourceParameters("View Bar Spotify hotkeys") { ParentWindow = new IntPtr(-3), WindowStyle = 0 });
         _window.AddHook(Hook);
         foreach (var (keys, run) in all)
         {
             Actions.Add(run);
-            if (Parse(keys) is { } k && RegisterHotKey(_window.Handle, Actions.Count, k.Mods, k.Key)) Registered++;
+            if (Parse(keys) is { } k && RegisterHotKey(_window.Handle, Actions.Count, k.Mods, k.Key)) Registered++; else Refused.Add(keys);
         }
     }
 
@@ -56,7 +73,7 @@ static class Hotkeys
                 case "shift": mods |= 4; break;
                 case "win": mods |= 8; break;
                 default:
-                    if (!Enum.TryParse<System.Windows.Input.Key>(part, true, out var k)) return null;
+                    if (!Enum.TryParse<System.Windows.Input.Key>(part is [>= '0' and <= '9'] ? "D" + part : part, true, out var k)) return null;
                     key = (uint)System.Windows.Input.KeyInterop.VirtualKeyFromKey(k);
                     break;
             }

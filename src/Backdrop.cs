@@ -31,6 +31,8 @@ sealed class Backdrop
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
     [DllImport("user32.dll")] static extern IntPtr LoadCursorW(IntPtr inst, IntPtr id);
     [DllImport("user32.dll")] static extern IntPtr SetCursor(IntPtr c);
+    [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr h);
 
     const int Child = 0x40000000, Siblings = 0x04000000;
 
@@ -44,7 +46,7 @@ sealed class Backdrop
     Scene _scene = null!;
     Clip _clip = null!;
     Mirror _mirror = null!;
-    int _wide, _high, _ticks, _frames;
+    int _wide, _high, _scale, _ticks, _frames;
     double _dpi = 1, _last;
     Motion _motion;
     PT _origin;                 // canto do monitor principal dentro da area de trabalho
@@ -69,7 +71,7 @@ sealed class Backdrop
         _host = FindWindowExW(_desktop, IntPtr.Zero, "WorkerW", null);
         if (_host == IntPtr.Zero) return false;
 
-        (_wide, _high) = (GetSystemMetrics(0), GetSystemMetrics(1));
+        (_wide, _high, _scale) = (GetSystemMetrics(0), GetSystemMetrics(1), Mirror.MainDpi);
         ScreenToClient(_host, ref _origin);
         Media.CoverSize = 300;
         _picture = new HwndSource(new HwndSourceParameters("View Bar Spotify backdrop") { ParentWindow = _host, WindowStyle = Child | Siblings, PositionX = _origin.X, PositionY = _origin.Y, Width = _wide, Height = _high });
@@ -103,8 +105,9 @@ sealed class Backdrop
     public void Stop()
     {
         _frame.Stop(); _check.Stop();
-        _mirror?.Dispose(); _clip?.Close(); _mouse?.Close(); _picture?.Dispose();
-        Refresh();
+        // um erro num passo nao impede os outros
+        foreach (var step in new Action[] { () => _mirror?.Dispose(), () => _clip?.Close(), () => _mouse?.Close(), () => _picture?.Dispose(), Refresh })
+            try { step(); } catch (Exception e) { ErrorLog.Write("backdrop: stop", e); }
     }
 
     /// <summary>Pede ao WinRust para olhar de novo quais janelas estao no fundo.</summary>
@@ -129,7 +132,7 @@ sealed class Backdrop
     {
         bool want = _design.Clip && _motion != Motion.Parado && Media.Session is not null && Media.IsSpotify;
         _mirror.Want(want && !NoMirror);
-        _mirror.Look(want && !_covered && !NoMirror);
+        _mirror.Look(want && !_covered && !NoMirror && (Media.Playing || _mirror.On));      // em pausa nao procura: varrer o Spotify custa caro
         if (!_covered)
         {
             var track = Media.Title + "\t" + Media.Artist;
@@ -165,7 +168,7 @@ sealed class Backdrop
                 _clip.Show(_video = null);
                 _picture.RootVisual = null;
                 _scene.Over(true);
-                if (_mirror.Open(_scene)) { Log("ESPELHO entrou"); return true; }
+                if (_mirror.Open(_scene, _dpi)) { Log("ESPELHO entrou"); return true; }
             }
         }
         if (_picture.RootVisual is null)
@@ -212,7 +215,7 @@ sealed class Backdrop
     /// <summary>Duas vezes por segundo: coberto por janelas? configuracao mudou? o widget ainda esta aberto?</summary>
     void Check()
     {
-        if (_parent is null or { HasExited: true } || Settings.Backdrop == Motion.Desligado || !IsWindow(_host) || GetSystemMetrics(0) != _wide || GetSystemMetrics(1) != _high)
+        if (_parent is null or { HasExited: true } || Settings.Backdrop == Motion.Desligado || !IsWindow(_host) || GetSystemMetrics(0) != _wide || GetSystemMetrics(1) != _high || Mirror.MainDpi != _scale || _picture.CompositionTarget.TransformToDevice.M11 != _dpi || Scene.Stale)
         {
             Application.Current.Shutdown();
             return;
@@ -222,13 +225,13 @@ sealed class Backdrop
         {
             _covered = covered;
             _last = _clock.Elapsed.TotalSeconds;
-            Pulse.Run(!covered && _scene.HasFx);
             ShowClip();
             if (covered) _frame.Stop(); else { _scene.ShowTime(); _frame.Start(); }
 #if DEBUG
             Log(covered ? "COBERTO, parou" : "VISIVEL, voltou");
 #endif
         }
+        Pulse.Run(!_covered && _scene.HasFx && Media.Playing && _motion != Motion.Parado);      // sem musica, ninguem le o som
         if (_covered) return;
         if (_motion != Settings.Backdrop) _motion = Settings.Backdrop;
         ShowClip();
@@ -244,6 +247,10 @@ sealed class Backdrop
 #if DEBUG
         if (Forced is { } f) return f;
 #endif
+        // bloqueado, a area de trabalho em uso e outra: ninguem ve
+        var desk = OpenInputDesktop(0, false, 0x0100);
+        if (desk == IntPtr.Zero) return false;
+        CloseDesktop(desk);
         for (int y = 0; y < 6; y++)
             for (int x = 0; x < 9; x++)
             {
@@ -279,23 +286,28 @@ sealed class Backdrop
                 break;
             case 0x0202:
                 if (!_pressed) break;
-                _pressed = false;
+                bool click = !_dragging;
+                Drop();
                 ReleaseCapture();
-                if (_dragging)
-                {
-                    _dragging = false;
-                    Settings.BackdropPlace = ((int)(_scene.Centre.X * _dpi), (int)(_scene.Centre.Y * _dpi));
-                    PlaceMouse();
-                }
-                else if (_target is { } run && (Here() - _down).Length < 25) run();
+                if (click && _target is { } run && (Here() - _down).Length < 25) run();
                 break;
+            case 0x0215: Drop(); break;                     // perdeu o mouse no meio (Alt+Tab, tela de senha): solta o painel
             case 0x0205:
                 try { using var ask = EventWaitHandle.OpenExisting(App.AskName(_parent!.Id)); ask.Set(); } catch { }
                 break;
-            case 0x020A: Volume((short)((long)w >> 16) / 120f * 0.05f); break;
+            case 0x020A: if (AppVolume.Wheel((short)((long)w >> 16)) is not 0 and var step) Volume(step); break;
             default: return null;
         }
         return IntPtr.Zero;
+    }
+
+    void Drop()
+    {
+        _pressed = false;
+        if (!_dragging) return;
+        _dragging = false;
+        Settings.BackdropPlace = ((int)(_scene.Centre.X * _dpi), (int)(_scene.Centre.Y * _dpi));
+        PlaceMouse();
     }
 
     bool _hand;

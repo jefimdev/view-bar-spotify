@@ -6,6 +6,17 @@ namespace SpotifyBarWidget;
 /// <summary>Volume so do player atual: a mesma barra dele no Mixer de volume do Windows.</summary>
 static class AppVolume
 {
+    static int _wheel;
+
+    /// <summary>Passo de volume da roda: 5% por clique. Touchpad e roda fina mandam pedacos, que somam ate dar 1%.</summary>
+    public static float Wheel(int delta)
+    {
+        _wheel += delta;
+        int n = _wheel / 24;
+        _wheel -= n * 24;
+        return n * 0.01f;
+    }
+
     /// <summary>Soma o passo ao volume atual e devolve o novo (0 a 1), ou null se o player nao tem som aberto.</summary>
     public static float? Change(string app, float step)
     {

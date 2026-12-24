@@ -38,20 +38,7 @@ static class BarScan
             if (ok) Marshal.Copy(bits, px, 0, px.Length);
             SelectObject(mem, old);
             if (!ok) return null;
-            var used = new bool[w];
-            for (int x = 0; x < w; x++)
-            {
-                if (x + r.L >= skipL && x + r.L < skipR) continue;
-                int min = 255, max = 0;
-                for (int y = inset; y < h - inset; y++)
-                {
-                    int i = (y * w + x) * 4, v = (px[i] * 29 + px[i + 1] * 150 + px[i + 2] * 77) >> 8;
-                    min = Math.Min(min, v);
-                    max = Math.Max(max, v);
-                }
-                used[x] = max - min > 30;
-            }
-            return used;
+            return Used(px, w, h, inset, skipL - r.L, skipR - r.L);
         }
         finally
         {
@@ -59,6 +46,45 @@ static class BarScan
             DeleteDC(mem);
             ReleaseDC(IntPtr.Zero, screen);
         }
+    }
+
+    /// <summary>
+    /// O fundo de cada linha e o tom do meio dela: so conta a coluna com varios pixels longe dele.
+    /// Assim o degrade do estilo Windows 7 e os riscos finos do White road nao parecem icones.
+    /// </summary>
+    internal static bool[] Used(byte[] px, int w, int h, int inset, int skipL, int skipR)
+    {
+        int Tone(int x, int y) { int i = (y * w + x) * 4; return (px[i] * 29 + px[i + 1] * 150 + px[i + 2] * 77) >> 8; }
+        var back = new int[h];
+        for (int y = inset; y < h - inset; y++)
+        {
+            var count = new int[256];
+            for (int x = 0; x < w; x++) count[Tone(x, y)]++;
+            for (int sum = count[0]; sum <= w / 2;) sum += count[++back[y]];
+        }
+        var used = new bool[w];
+        for (int x = 0; x < w; x++)
+        {
+            int min = 255, max = 0, far = 0;
+            if (x < skipL || x >= skipR)
+                for (int y = inset; y < h - inset; y++)
+                {
+                    int v = Tone(x, y);
+                    (min, max) = (Math.Min(min, v), Math.Max(max, v));
+                    if (Math.Abs(v - back[y]) > 30) far++;
+                }
+            used[x] = max - min > 30 && far > h / 12;
+        }
+        // poucas colunas e nada por perto: risco solto do fundo
+        for (int x = 0; x < w; x++)
+        {
+            if (!used[x]) continue;
+            int last = x, n = 0;
+            for (int i = x; i < w && i - last <= 10; i++) if (used[i]) { last = i; n++; }
+            if (n < h / 8) Array.Clear(used, x, last - x + 1);
+            x = last;
+        }
+        return used;
     }
 
     /// <summary>Onde comeca o grupo da direita (relogio e bandeja) e onde terminam os icones a esquerda de anchor(grupo).</summary>

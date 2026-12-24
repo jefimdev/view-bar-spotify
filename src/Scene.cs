@@ -66,7 +66,7 @@ sealed class Scene : Canvas
         _clip = on;
     }
     bool _clip;
-    readonly Rectangle _word = new() { Fill = Brushes.Black };
+    readonly Rectangle _word = new() { Fill = Brushes.Black, Visibility = Visibility.Hidden };      // preto ate o primeiro nome ficar pronto
     readonly List<(TranslateTransform Move, double Speed, double Reach, double Depth)> _orbs = [];
     readonly AxisAngleRotation3D _orbit = new(new(0, 1, 0), 0), _heroX = new(new(1, 0, 0), 0), _heroY = new(new(0, 1, 0), 0);
     readonly SkewTransform _lean = new();
@@ -76,6 +76,8 @@ sealed class Scene : Canvas
     int _look, _art;
     double _heroAge = 9, _pulse;
     static readonly bool CanFx = RenderCapability.IsPixelShaderVersionSupported(3, 0);
+    /// <summary>A placa de video entrou ou saiu (area de trabalho remota, driver): so um processo novo desenha certo.</summary>
+    public static bool Stale => CanFx != RenderCapability.IsPixelShaderVersionSupported(3, 0);
     public bool HasFx => CanFx && _fx is not TitleFx.Desligado;
 
     Color _from, _to;
@@ -119,7 +121,7 @@ sealed class Scene : Canvas
         (_shade.Width, _shade.Height) = (width, height);
         RenderOptions.SetBitmapScalingMode(_image, BitmapScalingMode.HighQuality);
         // efeito do clipe: um pouco mais escuro, com a cor da capa e as bordas fechadas, para o nome e o painel lerem bem
-        _fogBox = new Border { Opacity = 0, IsHitTestVisible = false, CacheMode = new BitmapCache(0.4), Child = new Rectangle { Width = width, Height = height, Fill = Brushes.Black, Effect = _fog } };
+        _fogBox = new Border { Opacity = 0, IsHitTestVisible = false, CacheMode = new BitmapCache(0.4 / Math.Max(1, _k)), Child = new Rectangle { Width = width, Height = height, Fill = Brushes.Black, Effect = _fog } };
         foreach (var r in new FrameworkElement[] { ClipBox, _night, _tint, _frame, _fogBox }) { (r.Width, r.Height) = (width, height); Children.Add(r); }
         _tint.Fill = Shade(new(0, 0), new(1, 1), (0, () => See(_a.Color, 0.75)), (0.5, () => See(_m.Color, 0.3)), (1, () => See(_warm, 0.45)));
         _frame.Fill = new RadialGradientBrush { RadiusX = 0.78, RadiusY = 0.82, GradientStops = { new(Color.FromArgb(0, 0, 0, 0), 0.45), new(Color.FromArgb(170, 0, 0, 0), 1) } };
@@ -196,7 +198,8 @@ sealed class Scene : Canvas
         BitmapSource? img = kind switch
         {
             Scenery.Imagem => Load(file, (int)_w),
-            Scenery.Original => Load(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Desktop", "WallPaper", "") as string ?? "", (int)_w),
+            Scenery.Original => Load(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Desktop", "WallPaper", "") as string ?? "", (int)_w)
+                ?? Load(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper"), (int)_w),       // como o WinRust: destaque do Windows, slides ou arquivo apagado
             Scenery.Capa when Media.Cover is not null => Blur(SmallCover.Make(Media.Cover, 64)),
             _ => null,
         };
@@ -227,8 +230,9 @@ sealed class Scene : Canvas
     {
         // desenhada menor e esticada: fumaca nao tem detalhe fino, e custa bem menos
         var small = new Rectangle { Width = _w, Height = _h, Fill = Brushes.Black, Effect = _smoke };
-        _smokeBox.Children.Add(new Border { Child = small, CacheMode = new BitmapCache(0.6) });
-        _liquidBox.Children.Add(new Border { Child = new Rectangle { Width = _w, Height = _h, Fill = Brushes.Black, Effect = _liquid }, CacheMode = new BitmapCache(0.4) });
+        double cut = 1 / Math.Max(1, _k);       // em tela maior que 1920x1080, o mesmo numero de pixels
+        _smokeBox.Children.Add(new Border { Child = small, CacheMode = new BitmapCache(0.6 * cut) });
+        _liquidBox.Children.Add(new Border { Child = new Rectangle { Width = _w, Height = _h, Fill = Brushes.Black, Effect = _liquid }, CacheMode = new BitmapCache(0.4 * cut) });
     }
 
     /// <summary>Nome da musica com o efeito, um anel 3D girando por tras e pela frente dele e esferas soltas em volta.</summary>
@@ -355,6 +359,7 @@ sealed class Scene : Canvas
         var brush = new ImageBrush(map); RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.Linear); brush.Freeze();
         _heroFx[look].Map = brush;
         _word.Effect = _heroFx[look];
+        _word.Visibility = Visibility.Visible;
         _heroAge = 0;
     }
 
@@ -469,16 +474,19 @@ sealed class Scene : Canvas
         small.CopyPixels(a, w * 4, 0);
         for (int pass = 0; pass < 6; pass++)
         {
-            bool flat = pass % 2 == 0;
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                    for (int c = 0; c < 3; c++)
+            // soma que desliza: entra um pixel e sai outro, em vez de somar os 15 de novo
+            var (n, step, lines, next) = pass % 2 == 0 ? (w, 4, h, w * 4) : (h, w * 4, w, 4);
+            for (int l = 0; l < lines; l++)
+                for (int c = 0; c < 3; c++)
+                {
+                    int at = l * next + c, sum = 0;
+                    for (int i = -r; i <= r; i++) sum += a[at + Math.Clamp(i, 0, n - 1) * step];
+                    for (int i = 0; i < n; i++)
                     {
-                        int sum = 0;
-                        for (int i = -r; i <= r; i++)
-                            sum += a[((flat ? y : Math.Clamp(y + i, 0, h - 1)) * w + (flat ? Math.Clamp(x + i, 0, w - 1) : x)) * 4 + c];
-                        b[(y * w + x) * 4 + c] = (byte)(sum / (2 * r + 1));
+                        b[at + i * step] = (byte)(sum / (2 * r + 1));
+                        sum += a[at + Math.Min(i + r + 1, n - 1) * step] - a[at + Math.Max(i - r, 0) * step];
                     }
+                }
             (a, b) = (b, a);
         }
         var o = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, a, w * 4);
@@ -673,8 +681,7 @@ sealed class Scene : Canvas
 
     public void ShowTime()
     {
-        var pos = Media.Position + (Media.Playing ? DateTimeOffset.Now - Media.PositionAt : TimeSpan.Zero);
-        double part = Media.End > TimeSpan.Zero ? Math.Clamp(pos / Media.End, 0, 1) : 0;
+        double part = Media.Part;
         static string Clock(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
         (_now.Text, _end.Text) = (Clock(Media.End * part), Clock(Media.End));
         _done.Width = Math.Round(440 * part, 1);
@@ -724,7 +731,7 @@ sealed class Scene : Canvas
             _night.Opacity = veil * _o.ClipDim / 100;
             _tint.Opacity = veil * _o.ClipTint / 100 * (0.8 + 0.5 * _pulse);
             _frame.Opacity = veil * Math.Min(1, _o.ClipDim / 50.0);
-            _fogBox.Opacity = veil * _o.ClipSmoke / 100;
+            _fogBox.Opacity = CanFx ? veil * _o.ClipSmoke / 100 : 0;      // sem placa, o efeito viraria um retangulo preto sobre o video
             _fogBox.Visibility = _fogBox.Opacity > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (_fogBox.Opacity > 0) _fog.Set(_t, _pulse, _a.Color, _warm, new Point(_x * Math.Min(force, 1.6), _y * Math.Min(force, 1.6)));
         }

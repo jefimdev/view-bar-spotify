@@ -19,7 +19,7 @@ sealed class Clip(Canvas box, IntPtr window)
     VisualImage? _image;
     Border? _veil;
     string? _id;
-    int _turn;
+    int _turn, _lost;
     bool _run, _seen = true;
 
     /// <summary>O video comecou (true), ou nao deu para tocar (false).</summary>
@@ -64,6 +64,8 @@ sealed class Clip(Canvas box, IntPtr window)
             var core = web.CoreWebView2;
             core.IsMuted = true;                    // o som e o do Spotify que ja esta tocando
             core.Settings.AreDefaultContextMenusEnabled = core.Settings.AreDevToolsEnabled = core.Settings.IsStatusBarEnabled = core.Settings.IsZoomControlEnabled = core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;     // ninguem ve a pagina para responder
+            core.DownloadStarting += (_, e) => e.Cancel = true;
             core.AddWebResourceRequestedFilter(Page + "*", CoreWebView2WebResourceContext.Document);
             core.WebResourceRequested += (_, e) => { if (e.Request.Uri == Page) e.Response = env.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(file ? File(id, _run) : Html(id, _run))), 200, "OK", "Content-Type: text/html; charset=utf-8"); };
             core.NavigationStarting += (_, e) => { if (e.Uri != Page) e.Cancel = true; };        // so esta pagina
@@ -78,7 +80,7 @@ sealed class Clip(Canvas box, IntPtr window)
                 if (m == "tocando") { Fade(1); Ready?.Invoke(true); }
                 // parado, o player mostra os botoes no meio do video
                 if (m == "parou") { Fade(0); Ready?.Invoke(false); }
-                if (m == "erro") Ready?.Invoke(false);
+                if (m == "erro") { Fade(0); Ready?.Invoke(false); }
             };
             core.ProcessFailed += (_, _) => box.Dispatcher.BeginInvoke(() => { if (me == _turn) { Close(); Ready?.Invoke(false); } });
             web.IsVisible = _seen;
@@ -103,12 +105,23 @@ sealed class Clip(Canvas box, IntPtr window)
     void Fade(double to) => _veil?.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(to, TimeSpan.FromSeconds(to > 0 ? 0.8 : 0.15)));
 
     /// <summary>Um quadro da cena: traz a imagem nova do video.</summary>
-    public void Step() { try { _image?.Step(); } catch { } }
+    public void Step()
+    {
+        try { _image?.Step(); }
+        catch                       // a placa de video reiniciou: comeca de novo, ate tres vezes, em vez de ficar com a imagem parada
+        {
+            _turn++;
+            Close();
+            Ready?.Invoke(false);
+            if (_lost++ < 3) _id = null;
+        }
+    }
 
     public void Close()
     {
         box.Children.Clear();
-        try { _web?.Close(); _image?.Dispose(); } catch { }
+        try { _web?.Close(); } catch { }
+        try { _image?.Dispose(); } catch { }
         (_web, _image, _veil) = (null, null, null);
     }
 

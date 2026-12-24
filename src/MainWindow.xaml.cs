@@ -75,7 +75,7 @@ public partial class MainWindow : Window
         Card.MouseLeftButtonDown += (_, e) => e.Handled = true;     // senao o clique viraria arraste do widget
         MouseEnter += (_, _) => SetHover(true);
         MouseLeave += (_, _) => SetHover(false);
-        MouseWheel += (_, e) => { e.Handled = true; App.Volume(e.Delta / 120f * 0.05f); };
+        MouseWheel += (_, e) => { e.Handled = true; if (AppVolume.Wheel(e.Delta) is not 0 and var step) App.Volume(step); };
         SetupSeek();
         Preview.CustomPopupPlacementCallback = (card, pill, _) =>
         [
@@ -88,6 +88,8 @@ public partial class MainWindow : Window
         Play.ToolTip = CardPlay.ToolTip = T("Play / pause", "Tocar / pausar");
         Next.ToolTip = CardNext.ToolTip = T("Next", "Próxima");
         Shuffle.ToolTip = T("Shuffle", "Aleatório");
+        // leitor de tela: os botoes so tem desenho, entao o nome e o da dica
+        foreach (var b in new[] { Prev, Play, Next, CardPrev, CardPlay, CardNext, Shuffle, Repeat }) b.SetBinding(System.Windows.Automation.AutomationProperties.NameProperty, new System.Windows.Data.Binding(nameof(ToolTip)) { Source = b });
         _poll.Tick += (_, _) => Tick();
         Media.Changed += OnMedia;
         _frame.Tick += (_, _) => Frame();
@@ -188,7 +190,7 @@ public partial class MainWindow : Window
             if (wait > 0 && DateTime.UtcNow - Media.LastPlay > TimeSpan.FromSeconds(wait)) { Disappear(); return; }
         }
         if (++_ticks % 4 == 0) ApplyLook();
-        Scan();
+        if (Allowed() && !App.Hidden) Scan();
         FitWidth();
         Place();
     }
@@ -306,8 +308,7 @@ public partial class MainWindow : Window
         }
         else if (Eq.Opacity > 0)
             foreach (Rectangle bar in Eq.Children) bar.Height = 2;
-        var pos = Media.Position + (Media.Playing ? DateTimeOffset.Now - Media.PositionAt : TimeSpan.Zero);
-        double part = Media.End > TimeSpan.Zero ? Math.Clamp(pos / Media.End, 0, 1) : 0;
+        double part = Media.Part;
         Bar.Width = Track.ActualWidth * part;
         if (Preview.IsOpen)
         {
@@ -551,7 +552,7 @@ public partial class MainWindow : Window
         }
         var hide = Choices(T("Hide when idle for", "Sumir sem tocar após"), v => Settings.HideAfter = v, (T("10 seconds", "10 segundos"), 10), (T("30 seconds", "30 segundos"), 30), (T("1 minute", "1 minuto"), 60), (T("Never", "Nunca"), 0));
         var where = Choices(T("Show on", "Mostrar em"), v => { Settings.Where = v; Place(); }, (T("All monitors", "Todos os monitores"), Where.Todos), (T("Primary only", "Só no principal"), Where.Principal), (T("Others only", "Só nos outros"), Where.Outros));
-        var backdrop = Choices(T("3D backdrop", "Fundo 3D"), v => { Settings.Backdrop = v; App.KeepBackdrop(); }, (T("Off", "Desligado"), Motion.Desligado), (T("Calm", "Calmo"), Motion.Calmo), (T("Strong", "Forte"), Motion.Forte), (T("Still", "Parado"), Motion.Parado));
+        var backdrop = Choices(T("3D backdrop", "Fundo 3D"), v => { Settings.Backdrop = v; App.KeepBackdrop(true); }, (T("Off", "Desligado"), Motion.Desligado), (T("Calm", "Calmo"), Motion.Calmo), (T("Strong", "Forte"), Motion.Forte), (T("Still", "Parado"), Motion.Parado));
         var title = Choices(T("Title effect", "Efeito do título"), v => Settings.TitleFx = v, (T("Off", "Desligado"), TitleFx.Desligado), ("Neon", TitleFx.Neon), (T("Flame", "Chama"), TitleFx.Chama), (T("Glossy", "Cromado"), TitleFx.Cromado), (T("Change every track", "Trocar a cada música"), TitleFx.Rodizio));
         var wall = Choices(T("Background", "Papel de parede"), v => { if (v == Scenery.Imagem && Settings.Scenery == v) Customize.PickImage(); else Customize.SetScenery(v); }, Customize.SceneryNames);
         var video = Choices(T("Music video", "Clipe da música"), v => Settings.SetMany(new() { ["clipe"] = v ? null : "nao" }), (T("Show", "Mostrar"), true), (T("Off", "Desligado"), false));
@@ -571,6 +572,8 @@ public partial class MainWindow : Window
             compact.IsChecked = Settings.Compact;
             others.IsChecked = Settings.OtherPlayers;
             keys.IsChecked = Settings.Hotkeys;
+            keys.ToolTip = Hotkeys.Refused.Count == 0 ? null : T("Not available (used by another program?): ", "Não disponível (usado por outro programa?): ") + string.Join(", ", Hotkeys.Refused);
+            backdrop.ToolTip = App.HasDesktop ? null : T("Needs the WinRust desktop, which is not running", "Precisa da área de trabalho do WinRust, que não está aberta");
             foreach (MenuItem row in hide.Items) row.IsChecked = (int)row.Tag == Settings.HideAfter;
             foreach (MenuItem row in wall.Items) row.IsChecked = (Scenery)row.Tag == Settings.Scenery;
             video.IsEnabled = wall.IsEnabled = Settings.Backdrop != Motion.Desligado;
@@ -617,7 +620,7 @@ public partial class MainWindow : Window
 
     void SetHeight(double bar)
     {
-        double small = Math.Max(18, bar - 6);       // 3 px livres em cima e embaixo, como os botoes da barra
+        double small = Math.Clamp(bar - 6, 18, 56); // 3 px livres em cima e embaixo, como os botoes da barra; numa barra de varias linhas o texto precisa caber
         if (small == _small && Pill.Height == small) return;
         _small = small;
         SetShape();

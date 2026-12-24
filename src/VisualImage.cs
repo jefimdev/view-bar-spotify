@@ -61,7 +61,8 @@ sealed unsafe class VisualImage : IDisposable
 
     void Open()
     {
-        Try(D3D11CreateDevice(0, 1, 0, 0x20, 0, 0, 7, out _d11, out _, out _ctx));
+        // sem placa de video (maquina virtual, por exemplo), o Windows desenha pelo processador
+        if (D3D11CreateDevice(0, 1, 0, 0x20, 0, 0, 7, out _d11, out _, out _ctx) < 0) Try(D3D11CreateDevice(0, 5, 0, 0x20, 0, 0, 7, out _d11, out _, out _ctx));
         Try(Marshal.QueryInterface(_d11, in Dxgi, out var dxgi));
         try
         {
@@ -85,6 +86,7 @@ sealed unsafe class VisualImage : IDisposable
     /// <summary>Um quadro da cena: mostra a copia pedida no quadro anterior (assim ninguem espera a placa) e pede a proxima.</summary>
     public void Step()
     {
+        if (_d11 != 0) Try(((delegate* unmanaged<IntPtr, int>)Slot(_d11, 39))(_d11));       // a placa de video reiniciou
         using var frame = _pool?.TryGetNextFrame();
         if (_waiting)
         {

@@ -26,14 +26,17 @@ static class Native
     /// <summary>Barra em uso. Usable = visivel, dentro da tela e sem programa em tela cheia no monitor dela.</summary>
     public record Bar(int Index, IntPtr Hwnd, RECT Rect, int TrayLeft, double Scale, bool AtTop, bool Usable);
 
+    /// <summary>Falso quando a barra na tela e a do Windows.</summary>
+    public static bool WinRust => FindWindowW("topbar", null) != IntPtr.Zero;
+
     /// <summary>Barras dos outros monitores, da esquerda para a direita.</summary>
     public static List<IntPtr> OtherBars()
     {
         var cls = FindWindowW("topbar", null) != IntPtr.Zero ? "topbar_second" : "Shell_SecondaryTrayWnd";
-        var all = new List<(int X, IntPtr H)>();
+        var all = new List<(int X, int Y, IntPtr H)>();
         for (var h = FindWindowExW(IntPtr.Zero, IntPtr.Zero, cls, null); h != IntPtr.Zero; h = FindWindowExW(IntPtr.Zero, h, cls, null))
-            if (GetWindowRect(h, out var r)) all.Add((r.L, h));
-        return all.OrderBy(b => b.X).Select(b => b.H).ToList();
+            if (GetWindowRect(h, out var r)) all.Add((r.L, r.T, h));
+        return all.OrderBy(b => b.X).ThenBy(b => b.Y).Select(b => b.H).ToList();
     }
 
     /// <summary>0 = barra principal; 1, 2... = as dos outros monitores.</summary>
@@ -45,7 +48,8 @@ static class Native
         if (index > 0) bar = OtherBars().ElementAtOrDefault(index - 1);
         if (bar == IntPtr.Zero || !GetWindowRect(bar, out var r)) return null;
 
-        int tray = r.R - 330;
+        double scale = Math.Max(96u, GetDpiForWindow(bar)) / 96.0;
+        int tray = r.R - (int)(330 * scale);
         var t = shell == IntPtr.Zero ? IntPtr.Zero : FindWindowExW(shell, IntPtr.Zero, "TrayNotifyWnd", null);
         if (t != IntPtr.Zero && GetWindowRect(t, out var tr) && tr.L > r.L && tr.L < r.R) tray = tr.L;
 
@@ -55,7 +59,7 @@ static class Native
         var m = mi.Monitor;
         bool inside = r.T >= m.T - 2 && r.B <= m.B + 2;
         bool top = r.T + r.B < m.T + m.B;
-        return new Bar(index, bar, r, tray, Math.Max(96u, GetDpiForWindow(bar)) / 96.0, top, IsWindowVisible(bar) && inside && r.R - r.L > r.B - r.T && !Fullscreen(mon, m));
+        return new Bar(index, bar, r, tray, scale, top, IsWindowVisible(bar) && inside && r.R - r.L > r.B - r.T && !Fullscreen(mon, m));
     }
 
     static bool Fullscreen(IntPtr mon, RECT m)

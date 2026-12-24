@@ -37,7 +37,7 @@ sealed record Design
     public (int X, int Y)? Place { get; init; }
 
     /// <summary>Chaves que "Restaurar o padrao" apaga. Fundo, imagem e movimento ficam.</summary>
-    public static readonly string[] Keys = ["fundo_ajuste", "fundo_escurecer", "fundo_desfoque", "fundo_efeito", "nome_tamanho", "nome_x", "nome_y", "anel", "anel_texto", "anel_velocidade", "esferas", "ritmo", "painel", "painel_tamanho", "painel_solidez", "relogio", "relogio_tamanho", "clipe", "clipe_escurecer", "clipe_cor", "clipe_fumaca", "fundo_cor", "fundo_lugar"];
+    public static readonly string[] Keys = ["fundo_ajuste", "fundo_escurecer", "fundo_desfoque", "fundo_efeito", "nome_tamanho", "nome_x", "nome_y", "anel", "anel_texto", "anel_velocidade", "esferas", "ritmo", "painel", "painel_tamanho", "painel_solidez", "relogio", "relogio_tamanho", "clipe_escurecer", "clipe_cor", "clipe_fumaca", "fundo_cor", "fundo_lugar"];
 
     public static Design Load() => new()
     {
