@@ -28,12 +28,11 @@
 
 - [WinRust](https://github.com/HuhDept/WinRust) with **topbar** and **rust-search**. The 3D backdrop also needs **rust-explorer**, which provides the WinRust desktop.
 - Windows 11 x64. Windows 10 (version 2004 or later) should work but is untested.
-- For music video previews: [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), already part of Windows 11.
 
 ## Install
 
 1. Install WinRust.
-2. Download `View-Bar-Spotify.zip` from [Releases](https://github.com/jefimdev/view-bar-spotify/releases) and extract it. Nothing else is needed: .NET is included.
+2. Download `View-Bar-Spotify.zip` from [Releases](https://github.com/jefimdev/view-bar-spotify/releases) and extract it. Nothing else is needed.
 3. Open PowerShell in the extracted folder and run:
 
 ```powershell
@@ -49,12 +48,12 @@ WinRust starts the widget every time you sign in. To open or close it yourself, 
 | `viewbar` | Open the widget and, if enabled, the backdrop |
 | `viewbar off` | Close everything |
 
-To update, download the latest version and run the script again. Your settings are kept.
+To update, also from version 1, download the latest version and run the script again. Your settings are kept.
 
 <details>
 <summary>Build it yourself</summary>
 
-Clone this repository and run the same `install.ps1`. Without the ready `app` folder it builds from `src`, which needs the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (keep it installed, the widget runs on it) and an internet connection for one package from nuget.org. `pack.ps1` makes the release zip.
+Clone this repository and run the same `install.ps1`. Without the ready `app` folder it builds from `src`, which needs [Rust](https://rustup.rs) with the Visual Studio C++ build tools, and an internet connection for a few packages from crates.io. `cargo test` runs the tests, `pack.ps1` makes the release zip and `fx/compilar.sh` rebuilds the effects after a change in `fx/fundo.hlsl` (needs the Windows SDK).
 
 </details>
 
@@ -91,22 +90,22 @@ Right-click the widget and choose **3D backdrop**: calm, strong, still (no motio
 - Buttons, seeking and scroll for volume work right on the desktop. Drag an empty part of the panel to move it.
 - The track title gets a neon, flame or glossy effect that glows with the volume of the music. Choose one, a new one every track, or none.
 - **Customize…**, also opened by right-clicking the panel, sets sizes, positions, colors, opacity, picture fit, blur, ring text, spheres, clock and how dark the music video is. Changes show right away.
-- **Music video** fills the background. When the Spotify app is playing the track's video (**Switch to video**), the full video is mirrored live, in time with the music. For a sharp picture the mod opens Spotify's own miniplayer, enlarges it and parks it at the edge of the screen; it closes when the clip is turned off. Keep the Spotify window open, not minimized. Otherwise the official preview plays if there is one: about 30 seconds, muted, repeating, from Spotify or Apple's public catalog. Previews from Spotify need the app from spotify.com. Desktop icons are covered while the full video plays.
+- **Music video** fills the background. When the Spotify app is playing the track's video (**Switch to video**), the full video is mirrored live, in time with the music. For a sharp picture the mod opens Spotify's own miniplayer, enlarges it and parks it at the edge of the screen; it closes when the clip is turned off. Keep the Spotify window open, not minimized. Otherwise the official preview plays if there is one: about 30 seconds, muted, repeating, from Apple's public catalog. Desktop icons are covered while the full video plays.
 - Pick what is behind it: scenery, your own picture, the album art in motion or your original background. Your Windows wallpaper setting is never changed.
 - While it is on, the widget on the primary taskbar stays in compact mode and opens on hover.
 - It shows on the primary monitor and stops drawing while windows cover the desktop.
 
 ## How it works
 
-WinRust script mods can only show a line of text on the bar. This mod is a WinRust command mod ([`view-bar-spotify.txt`](view-bar-spotify.txt)) that starts a small WPF program, which draws the widget over the bar.
+WinRust script mods can only show a line of text on the bar. This mod is a WinRust command mod ([`view-bar-spotify.txt`](view-bar-spotify.txt)) that starts a small program written in Rust, which draws the widget over the bar with Direct2D. The 3D backdrop is drawn by the graphics card with Direct3D 11.
 
 Track details come from the Windows media controls, so no Spotify login is needed. To avoid covering your icons, the widget looks at the taskbar area of the screen while it is visible. The 3D backdrop is a second process inside the WinRust desktop, started only when you turn it on. For the glow it reads the player's volume meter; no sound is recorded.
 
 The full video is shown by Windows itself, like an Alt+Tab thumbnail: nothing is recorded. To find it, the mod reads the layout of the Spotify window through Windows accessibility, and presses its miniplayer button the same way.
 
-The mod goes online only for the previews. While the backdrop is on and Spotify is not showing a video, it asks the installed Spotify app which track is playing and checks that track's ID with Spotify. If Spotify has no preview or the track cannot be identified (a local file or a podcast, for example), it sends the title, the artist and your Windows region to Apple's search. It then loads the preview through Microsoft Edge WebView2; an Apple preview is about 20 MB per track. Turn **Music video** off to stop all of this.
+The mod goes online only for the previews. While the backdrop is on and Spotify is not showing a video, it sends the title, the artist and your Windows region to Apple's search. If there is a preview, Windows plays it straight from Apple, about 20 MB per track. Turn **Music video** off to stop this.
 
-It saves only its own settings, the browser data and a small `errors.log` with error types and no track names. Like any website, Spotify and Apple see your IP address, and Spotify's web player may store cookies in that browser data. WebView2 includes Microsoft Defender SmartScreen, which sends information to Microsoft, and it sends diagnostic data, as described in the [Microsoft Privacy Statement](https://aka.ms/privacy).
+It saves only its own settings and a small `errors.log` with error types and no track names. Like any website, Apple sees your IP address.
 
 ## Known limits
 

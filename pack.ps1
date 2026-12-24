@@ -1,22 +1,24 @@
 # View Bar Spotify, by jefimdev
-# Makes dist\View-Bar-Spotify.zip for the GitHub release: it installs on computers without .NET.
+# Makes dist\View-Bar-Spotify.zip for the GitHub release: one program that needs nothing else installed.
 $ErrorActionPreference = 'Stop'
 $out = "$PSScriptRoot\dist\View-Bar-Spotify"
 if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
 
-dotnet publish "$PSScriptRoot\src" -c Release -r win-x64 --self-contained -o "$out\app" --nologo -v q
+# the folders of whoever builds it stay out of the program
+$flags = '-Ctarget-feature=+crt-static', '-Clink-arg=/PDBALTPATH:%_PDB%', "--remap-path-prefix=$env:USERPROFILE\.cargo=cargo", "--remap-path-prefix=$env:USERPROFILE\.rustup=rustup", "--remap-path-prefix=$PSScriptRoot=."
+$env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+try { cargo build --release --locked --manifest-path "$PSScriptRoot\Cargo.toml" --target-dir "$PSScriptRoot\target\pack" } finally { $env:CARGO_ENCODED_RUSTFLAGS = $null }
 if ($LASTEXITCODE) { throw 'The build failed.' }
-Get-ChildItem -LiteralPath "$out\app" -Filter *.xml | Remove-Item
+New-Item -ItemType Directory "$out\app", "$out\licenses" | Out-Null
+Copy-Item "$PSScriptRoot\target\pack\release\view-bar-spotify.exe" "$out\app"
 
-# licenses of the Microsoft components that go inside "app"
-New-Item -ItemType Directory "$out\licenses" | Out-Null
-$version = ([xml](Get-Content "$PSScriptRoot\src\SpotifyBarWidget.csproj")).SelectSingleNode("//PackageReference[@Include='Microsoft.Web.WebView2']").Version
-$cache = ((dotnet nuget locals global-packages --list) -replace '^[^:]*:\s*', '').Trim()
-Copy-Item "$cache\microsoft.web.webview2\$version\LICENSE.txt" "$out\licenses\WebView2-LICENSE.txt"
-Copy-Item "$cache\microsoft.web.webview2\$version\NOTICE.txt" "$out\licenses\WebView2-NOTICE.txt"
-$net = Split-Path (Get-Command dotnet).Source
-Copy-Item "$net\LICENSE.txt" "$out\licenses\dotnet-LICENSE.txt"
-Copy-Item "$net\ThirdPartyNotices.txt" "$out\licenses\dotnet-ThirdPartyNotices.txt"
+# licenses of what goes inside the program
+$packages = (cargo metadata --format-version 1 --locked --manifest-path "$PSScriptRoot\Cargo.toml" | ConvertFrom-Json).packages
+foreach ($n in 'windows', 'regex-lite') {
+    $dir = Split-Path ($packages | Where-Object { $_.name -eq $n }).manifest_path
+    Copy-Item "$dir\license-mit" "$out\licenses\$n-LICENSE-MIT.txt"
+}
+Copy-Item "$(rustc --print sysroot)\share\doc\rust\COPYRIGHT-library.html" "$out\licenses\rust-COPYRIGHT.html"
 
 foreach ($f in 'install.ps1', 'viewbar.cmd', 'view-bar-spotify.txt') { Copy-Item -LiteralPath "$PSScriptRoot\$f" $out }
 Compress-Archive -LiteralPath $out "$out.zip" -Force
