@@ -1,0 +1,198 @@
+using System.IO;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Windows.Media.Control;
+using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
+using Manager = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager;
+using Status = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
+
+namespace SpotifyBarWidget;
+
+/// <summary>
+/// O que esta tocando, lido uma vez so para todas as barras. O Windows avisa quando algo muda; sem aviso, nada roda.
+/// </summary>
+static class Media
+{
+    static readonly Dispatcher Ui = Dispatcher.CurrentDispatcher;
+    static readonly DispatcherTimer Soon = new() { Interval = TimeSpan.FromMilliseconds(60) };      // junta avisos seguidos
+    static readonly DispatcherTimer Safety = new() { Interval = TimeSpan.FromSeconds(5) };          // caso um aviso se perca
+    static readonly DispatcherTimer CoverAgain = new() { Interval = TimeSpan.FromSeconds(1.5) };    // a capa chega depois do titulo
+    static Manager? _manager;
+    static List<Session> _all = [];
+    static bool _busy, _again, _readTrack;
+    static string _track = "";
+    static DateTimeOffset _seekAt;
+
+    public static Session? Session { get; private set; }
+    public static GlobalSystemMediaTransportControlsSessionPlaybackInfo? Info { get; private set; }
+    public static bool Playing { get; private set; }
+    public static DateTime LastPlay { get; private set; }
+    public static string Title { get; private set; } = "";
+    public static string Artist { get; private set; } = "";
+    public static string Album { get; private set; } = "";
+    public static BitmapSource? Cover { get; private set; }
+    public static Color? Color { get; private set; }
+    public static TimeSpan Position { get; private set; }
+    public static TimeSpan End { get; private set; }
+    public static DateTimeOffset PositionAt { get; private set; }
+    public static bool IsSpotify => Session is null || Spotify(Session);
+
+    /// <summary>true quando a musica ou a capa mudou; false quando so o estado mudou.</summary>
+    public static event Action<bool>? Changed;
+
+    public static async void Start()
+    {
+        Soon.Tick += (_, _) => { Soon.Stop(); Refresh(); };
+        Safety.Tick += (_, _) => Refresh();
+        CoverAgain.Tick += (_, _) => { CoverAgain.Stop(); _readTrack = true; Refresh(); };
+        while (_manager is null)
+        {
+            try { _manager = await Manager.RequestAsync(); }
+            catch { await Task.Delay(3000); }
+        }
+        _manager.SessionsChanged += (_, _) => Later(true);
+        Safety.Start();
+        Refresh();
+    }
+
+    static void Later(bool track) => Ui.BeginInvoke(() =>
+    {
+        _readTrack |= track;
+        Soon.Start();
+    });
+
+    static void OnState(Session s, object e) => Later(false);
+    static void OnTrack(Session s, object e) => Later(true);
+
+    static bool Spotify(Session s) => s.SourceAppUserModelId.Contains("spotify", StringComparison.OrdinalIgnoreCase);
+
+#if DEBUG
+    static bool Ours(Session s) => s.SourceAppUserModelId is "SpotifyTest.exe" or "OtherTest.exe";     // os testes nunca mexem nos players de verdade
+#else
+    static bool Ours(Session s) => Settings.OtherPlayers || Spotify(s);
+#endif
+
+    static void Watch()
+    {
+        foreach (var s in _all)
+        {
+            s.PlaybackInfoChanged -= OnState;
+            s.TimelinePropertiesChanged -= OnState;
+            s.MediaPropertiesChanged -= OnTrack;
+        }
+        _all = _manager!.GetSessions().ToList();
+        foreach (var s in _all)
+        {
+            s.PlaybackInfoChanged += OnState;
+            s.TimelinePropertiesChanged += OnState;
+            s.MediaPropertiesChanged += OnTrack;
+        }
+    }
+
+    public static async void Refresh()
+    {
+        if (_manager is null) return;
+        if (_busy) { _again = true; return; }
+        _busy = true;
+        bool track = false;
+        try
+        {
+            var now = _manager.GetSessions();
+            if (!now.Select(s => s.SourceAppUserModelId).SequenceEqual(_all.Select(s => s.SourceAppUserModelId)) || Info is null) Watch();
+
+            // Spotify tocando; outro player tocando; o que tocou por ultimo; Spotify parado
+            var mine = _all.Where(Ours).ToList();
+            var live = mine.Where(s => s.GetPlaybackInfo()?.PlaybackStatus == Status.Playing).ToList();
+            var last = Session?.SourceAppUserModelId;
+            var next = live.FirstOrDefault(Spotify) ?? live.FirstOrDefault(s => s.SourceAppUserModelId == last) ?? live.FirstOrDefault()
+                ?? mine.FirstOrDefault(s => s.SourceAppUserModelId == last) ?? mine.FirstOrDefault(Spotify);
+            if (next?.SourceAppUserModelId != last) (_readTrack, _seekAt) = (true, default);
+            Session = next;
+            Info = next?.GetPlaybackInfo();
+            Playing = Info?.PlaybackStatus == Status.Playing;
+            if (Playing) LastPlay = DateTime.UtcNow;
+            if (next is not null)
+            {
+                var t = next.GetTimelineProperties();
+                // logo depois de avancar, a posicao antiga ainda pode chegar: ignora
+                if (t.LastUpdatedTime >= _seekAt || DateTimeOffset.Now - _seekAt > TimeSpan.FromSeconds(3))
+                    (Position, End, PositionAt) = (t.Position, t.EndTime, t.LastUpdatedTime);
+                if (_readTrack)
+                {
+                    _readTrack = false;
+                    track = await ReadTrack(next);
+                }
+            }
+        }
+        catch { Session = null; Info = null; Playing = false; }      // o player fechou no meio da leitura
+        finally { _busy = false; }
+        Changed?.Invoke(track);
+        if (_again) { _again = false; Refresh(); }
+    }
+
+    static async Task<bool> ReadTrack(Session s)
+    {
+        var p = await s.TryGetMediaPropertiesAsync();
+        if (p is null || string.IsNullOrEmpty(p.Title)) return false;
+        var id = p.Title + "\n" + p.Artist;
+        if (id != _track) { CoverAgain.Stop(); CoverAgain.Start(); }
+        _track = id;
+        (Title, Artist, Album) = (p.Title, p.Artist, p.AlbumTitle);
+        Cover = await ReadCover(p);
+        Color = Cover is null ? null : CoverColor.Of(Cover);
+        return true;
+    }
+
+    static async Task<BitmapSource?> ReadCover(GlobalSystemMediaTransportControlsSessionMediaProperties p)
+    {
+        try
+        {
+            if (p.Thumbnail is null) return null;
+            using var ras = await p.Thumbnail.OpenReadAsync();
+            using var ms = new MemoryStream();
+            await ras.AsStreamForRead().CopyToAsync(ms);
+            ms.Position = 0;
+            var b = new BitmapImage();
+            b.BeginInit();
+            b.CacheOption = BitmapCacheOption.OnLoad;
+            b.DecodePixelHeight = 192;
+            b.StreamSource = ms;
+            b.EndInit();
+            b.Freeze();
+            return b;
+        }
+        catch { return null; }
+    }
+
+    public static async void Send(Func<Session, Task<bool>> action)
+    {
+        try { if (Session is { } s) await action(s); } catch { }
+        Later(false);
+    }
+
+    public static void Seek(double part)
+    {
+        if (End <= TimeSpan.Zero || Info?.Controls.IsPlaybackPositionEnabled != true) return;
+        var to = End * Math.Clamp(part, 0, 1);
+        Send(async s =>
+        {
+            bool ok = await s.TryChangePlaybackPositionAsync(to.Ticks);
+            if (ok) (Position, PositionAt, _seekAt) = (to, DateTimeOffset.Now, DateTimeOffset.Now);
+            return ok;
+        });
+    }
+
+    /// <summary>Nome do processo do player atual, para o volume e para trazer a janela; null se nao der para saber.</summary>
+    public static string? ProcessName()
+    {
+        if (Session is null) return null;
+        var id = Session.SourceAppUserModelId;
+#if !DEBUG
+        if (Spotify(Session)) return "Spotify";
+#endif
+        foreach (var (key, name) in new[] { ("opera", "opera"), ("chrome", "chrome"), ("edge", "msedge"), ("brave", "brave"), ("firefox", "firefox"), ("308046B0AF4A39CB", "firefox"), ("vivaldi", "vivaldi"), ("ZuneMusic", "Microsoft.Media.Player") })
+            if (id.Contains(key, StringComparison.OrdinalIgnoreCase)) return name;
+        return id.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? System.IO.Path.GetFileNameWithoutExtension(id) : null;
+    }
+}
