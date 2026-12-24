@@ -40,7 +40,14 @@
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-WinRust starts the widget every time you sign in. To update, get the latest files and run the script again.
+WinRust starts the widget every time you sign in. To open or close it yourself, press `Win+R` or use any terminal:
+
+| Command | Result |
+|---|---|
+| `viewbar` | Open the widget and, if enabled, the backdrop |
+| `viewbar off` | Close everything |
+
+To update, get the latest files and run the script again.
 
 ## Usage
 
@@ -101,6 +108,7 @@ Right-click the widget and choose **Close widget**, then run:
 
 ```powershell
 Remove-Item "$env:APPDATA\WinRust\mods\view-bar-spotify.txt"
+Remove-Item "$env:LOCALAPPDATA\Microsoft\WindowsApps\viewbar.cmd"
 Remove-Item "$env:LOCALAPPDATA\WinRust\spotify-widget" -Recurse
 ```
 

@@ -14,7 +14,7 @@ public partial class App : Application
 #endif
     static readonly List<MainWindow> Bars = [];
     Mutex? _single;
-    EventWaitHandle? _ask;
+    EventWaitHandle? _ask, _close;
     public static string AskName(int pid) => $"SpotifyBarWidget.personalizar.{pid}";
     static System.Diagnostics.Process? _backdrop;
 
@@ -35,6 +35,13 @@ public partial class App : Application
 #endif
             return;
         }
+        // "viewbar off": pede ao widget aberto para sair; o fundo 3D sai junto e devolve o miniplayer do Spotify
+        if (e.Args.Contains("--close"))
+        {
+            if (EventWaitHandle.TryOpenExisting(Single + ".close", out var open)) using (open) open.Set();
+            Shutdown();
+            return;
+        }
         // "--style glass" / "--style bar": usado pelos comandos do mod
         int i = Array.IndexOf(e.Args, "--style");
         if (i >= 0 && i + 1 < e.Args.Length) Settings.Look = e.Args[i + 1] == "glass" ? Look.Glass : Look.Padrao;
@@ -52,6 +59,8 @@ public partial class App : Application
         KeepBackdrop();
         SetHotkeys();
         Media.Start();
+        _close = new EventWaitHandle(false, EventResetMode.AutoReset, Single + ".close");
+        ThreadPool.RegisterWaitForSingleObject(_close, (_, _) => Dispatcher.BeginInvoke(() => Shutdown()), null, -1, true);
         // o botao direito no painel do fundo 3D pede esta janela
         _ask = new EventWaitHandle(false, EventResetMode.AutoReset, AskName(Environment.ProcessId));
         ThreadPool.RegisterWaitForSingleObject(_ask, (_, _) => Dispatcher.BeginInvoke(Customize.Open), null, -1, false);

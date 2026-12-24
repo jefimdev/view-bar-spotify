@@ -21,5 +21,8 @@ Copy-Item "$PSScriptRoot\view-bar-spotify.txt" $mods -Force
 # earlier name of this mod: both files together would start the widget twice
 Remove-Item "$mods\spotify-widget.txt" -ErrorAction SilentlyContinue
 
+# "viewbar" opens the widget and "viewbar off" closes it, from Win+R or any terminal
+Copy-Item "$PSScriptRoot\viewbar.cmd" "$env:LOCALAPPDATA\Microsoft\WindowsApps" -Force
+
 Start-Process "$dest\SpotifyBarWidget.exe" -WorkingDirectory $dest
-Write-Host 'View Bar Spotify is installed and running. Play something to see it.'
+Write-Host 'View Bar Spotify is installed and running. Play something to see it. Next time: viewbar (open) or viewbar off (close).'

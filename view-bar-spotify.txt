@@ -6,4 +6,4 @@ startup View Bar Spotify = "%LOCALAPPDATA%\WinRust\spotify-widget\SpotifyBarWidg
 command View Bar Spotify: open = "%LOCALAPPDATA%\WinRust\spotify-widget\SpotifyBarWidget.exe"
 command View Bar Spotify: Glass style = "%LOCALAPPDATA%\WinRust\spotify-widget\SpotifyBarWidget.exe" --style glass
 command View Bar Spotify: bar style = "%LOCALAPPDATA%\WinRust\spotify-widget\SpotifyBarWidget.exe" --style bar
-command View Bar Spotify: close = taskkill /f /im SpotifyBarWidget.exe
+command View Bar Spotify: close = "%LOCALAPPDATA%\WinRust\spotify-widget\SpotifyBarWidget.exe" --close
