@@ -17,7 +17,7 @@ struct Back {
     gpu: Gpu, target: IDCompositionTarget, scene: Scene, clip: Clip, videos: Videos, mirror: Mirror, pulse: volume::Pulse,
     wide: i32, high: i32, scale: i32, origin: POINT, corner: (i32, i32),
     motion: Motion, design: Design, covered: bool, last: Instant, frames: u32, ticks: u32, wheel: i32,
-    track: u32, since: Instant, down: (f64, f64), grab: (f64, f64), hit: Option<Do>, pressed: bool, dragging: bool, hand: bool,
+    track: u32, title: String, since: Instant, down: (f64, f64), grab: (f64, f64), hit: Option<Do>, pressed: bool, dragging: bool, hand: bool,
     forced: Option<bool>, count: u32, counted: Instant, photo: Option<String>,
 }
 
@@ -61,7 +61,7 @@ pub fn run(pid: u32) -> Result<()> {
             gpu, target, scene, clip: Clip::default(), videos: Videos::new(), mirror: Mirror::new(desktop, wide, high), pulse: Default::default(),
             wide, high, scale: main_dpi(), origin, corner: (0, 0),
             motion: Motion::load(), design, covered: false, last: now, frames: 0, ticks: 0, wheel: 0,
-            track: u32::MAX, since: now, down: (0.0, 0.0), grab: (0.0, 0.0), hit: None, pressed: false, dragging: false, hand: false,
+            track: u32::MAX, title: String::new(), since: now, down: (0.0, 0.0), grab: (0.0, 0.0), hit: None, pressed: false, dragging: false, hand: false,
             forced: None, count: 0, counted: now, photo: None,
         };
         SetWindowPos(picture, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
@@ -180,9 +180,12 @@ impl Back {
             }
         }
         if self.mirror.on() { self.mirror.close(&self.gpu, &self.target) }
-        // a previa so entra se o video do Spotify nao aparecer logo
-        let url = if want && self.since.elapsed() > Duration::from_secs(4) { self.videos.get(&m) } else { None };
-        if !want || self.since.elapsed() > Duration::from_secs(4) || url.is_some() || !m.playing { self.clip.show(&self.gpu, url) }
+        // musica nova: a previa da anterior sai na hora
+        if m.title != self.title { self.title = m.title.clone(); self.clip.show(&self.gpu, None) }
+        // a previa so entra se o video do Spotify nao aparecer logo (o pedido de video leva uns segundos)
+        let late = self.since.elapsed() > Duration::from_secs(6);
+        let url = if want && late { self.videos.get(&m) } else { None };
+        if !want || late || url.is_some() || !m.playing { self.clip.show(&self.gpu, url) }
     }
 
     // ---------- quadros ----------

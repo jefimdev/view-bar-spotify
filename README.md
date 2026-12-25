@@ -90,7 +90,7 @@ Right-click the widget and choose **3D backdrop**: calm, strong, still (no motio
 - Buttons, seeking and scroll for volume work right on the desktop. Drag an empty part of the panel to move it.
 - The track title gets a neon, flame or glossy effect that glows with the volume of the music. Choose one, a new one every track, or none.
 - **Customize…**, also opened by right-clicking the panel, sets sizes, positions, colors, opacity, picture fit, blur, ring text, spheres, clock and how dark the music video is. Changes show right away.
-- **Music video** fills the background. When the Spotify app is playing the track's video (**Switch to video**), the full video is mirrored live, in time with the music. For a sharp picture the mod opens Spotify's own miniplayer, enlarges it and parks it at the edge of the screen; it closes when the clip is turned off. Keep the Spotify window open, not minimized. Otherwise the official preview plays if there is one: about 30 seconds, muted, repeating, from Apple's public catalog. Desktop icons are covered while the full video plays.
+- **Music video** fills the background. When the track has a video in the Spotify app, the full video is mirrored live, in time with the music. If Spotify is playing only the audio, the mod presses **Switch to video** for you; if you go back to audio after that, it stays on audio until the next track. For a sharp picture the mod opens Spotify's own miniplayer, enlarges it and parks it at the edge of the screen; it closes when the clip is turned off. Keep the Spotify window open, not minimized. Otherwise the official preview plays if there is one: about 30 seconds, muted, repeating, from Apple's public catalog. Desktop icons are covered while the full video plays.
 - Pick what is behind it: scenery, your own picture, the album art in motion or your original background. Your Windows wallpaper setting is never changed.
 - While it is on, the widget on the primary taskbar stays in compact mode and opens on hover.
 - It shows on the primary monitor and stops drawing while windows cover the desktop.
@@ -101,7 +101,7 @@ WinRust script mods can only show a line of text on the bar. This mod is a WinRu
 
 Track details come from the Windows media controls, so no Spotify login is needed. To avoid covering your icons, the widget looks at the taskbar area of the screen while it is visible. The 3D backdrop is a second process inside the WinRust desktop, started only when you turn it on. For the glow it reads the player's volume meter; no sound is recorded.
 
-The full video is shown by Windows itself, like an Alt+Tab thumbnail: nothing is recorded. To find it, the mod reads the layout of the Spotify window through Windows accessibility, and presses its miniplayer button the same way.
+The full video is shown by Windows itself, like an Alt+Tab thumbnail: nothing is recorded. To find it, the mod reads the layout of the Spotify window through Windows accessibility, and presses its miniplayer and **Switch to video** buttons the same way.
 
 The mod goes online only for the previews. While the backdrop is on and Spotify is not showing a video, it sends the title, the artist and your Windows region to Apple's search. If there is a preview, Windows plays it straight from Apple, about 20 MB per track. Turn **Music video** off to stop this.
 

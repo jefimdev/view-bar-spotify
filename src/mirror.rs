@@ -4,7 +4,7 @@
 //! a do video e, por cima, uma transparente com o nome e o painel.
 //! Para a imagem ficar nitida, o video vai para o miniplayer do proprio Spotify, aumentado e guardado fora da tela.
 use crate::{gpu::Gpu, log, media, volume};
-use std::{sync::{Arc, Mutex, mpsc::*}, time::Duration};
+use std::{sync::{Arc, Mutex, mpsc::*}, time::{Duration, Instant}};
 use windows::{Win32::{Foundation::*, Graphics::{DirectComposition::IDCompositionTarget, Dwm::*, Gdi::*}, System::{Com::*, Variant::VARIANT}, UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}, core::*};
 
 /// Janela do Spotify e o lugar do video dentro dela.
@@ -111,7 +111,7 @@ impl Mirror {
 
 // ---------- achar o video ----------
 
-struct Finder { ui: IUIAutomation, walk: IUIAutomationTreeWalker, page: IUIAutomationCondition, press: IUIAutomationCondition, cache: IUIAutomationCacheRequest, names: regex_lite::Regex, end: Receiver<()>, w: i32, h: i32, mini: HWND, was: RECT }
+struct Finder { ui: IUIAutomation, walk: IUIAutomationTreeWalker, page: IUIAutomationCondition, to_video: IUIAutomationCondition, press: IUIAutomationCondition, cache: IUIAutomationCacheRequest, names: regex_lite::Regex, end: Receiver<()>, w: i32, h: i32, mini: HWND, was: RECT }
 
 // textos do Spotify nos 74 idiomas dele: nem a pagina nem o botao tem outro sinal que a acessibilidade mostre
 const PAGES: [&str; 9] = ["Spotify MiniPlayer", "I-Spotify MiniPlayer", "Kichezaji kidogo cha Spotify", "Spotify አነስተኛ ማጫወቻ", "Spotifyमिनीप्लेयर", "Spotify मिनिप्लेयर", "Spotify ମିନିପ୍ଲେୟାର୍\u{200d}", "Spotify ਮਿੰਨੀਪਲੇਅਰ", "Spotify منی پلیئر"];
@@ -119,6 +119,21 @@ const BUTTON: &str = concat!("mini.?(player|pleyer|plejer|r?rep|lect|leit|speler
     "|reproductor en miniatura|lecteur réduit|(pemutar|pemain) mini|smáspilar|mažaj.{1,3} leistuv|mažąjį leistuv|sīkatskaņot|kichezaji kidogo|phát thu nhỏ|sidlali esincane",
     "|мини.?пле|мініпрогр|አነስተኛ አጫዋች|المشغ.{1,3}ل ال.?صغ|مینی.?پخش|منی پلیئر|מיני.?נגן|मिन[िी]प्ले|মিনিপ্লে|મિનિપ્લે|ਮਿੰਨੀਪਲੇ|ମିନିପ୍ଲେ|மினிபிளே|మినీప్లే|ಮಿನಿಪ್ಲೇ|മിനിപ്ലേ|มินิเพล|ミニプレ|미니플레|迷你播放");
 
+/// O botao "Mudar para video" do Spotify, texto exato em cada idioma.
+const TO_VIDEO: [&str; 66] = [
+    "Skakel oor na video", "ወደ ቪድዮ ቀይር", "تبديل للفيديو", "حوّل للفيديو", "تبديل إلى فيديو", "الانتقال إلى الفيديو", "Videoya keçin",
+    "Превключете към видео", "वीडियो में बदलीं", "ভিডিওতে সুইচ করুন", "Prebaci na videozapis", "Canvia a vídeo", "Přepnout na video",
+    "Skift til video", "Zu Video wechseln", "Αλλαγή σε βίντεο", "Switch to video", "Cambiar a video", "Cambiar a vídeo", "Lülitu videole",
+    "Aldatu bideora", "تغییر دادن به پخش تصویری", "Vaihda videoon", "Lumipat sa video", "Passer à la vidéo", "વીડિયો પર સ્વિચ કરો", "מעבר לווידאו",
+    "वीडियो पर स्विच करें", "Váltás videóra", "Beralih ke video", "Skipta yfir í vídeó", "Passa a video", "ビデオに切り替える", "ವೀಡಿಯೊಗೆ ಬದಲಿಸಿ", "동영상으로 전환",
+    "Įjungti vaizdą", "Pārslēgties uz video", "Префрли се на видео", "വീഡിയോയിലേക്ക് മാറുക", "व्हिडिओवर स्विच करा", "Bertukar kepada video",
+    "Bytt til video", "भिडियो प्रयोग गर्नुहोस्", "Overschakelen naar video", "ଭିଡିଓକୁ ସ୍ୱିଚ୍ କରନ୍ତୁ", "ਵੀਡੀਓ 'ਤੇ ਸਵਿੱਚ ਕਰੋ", "ویڈیو تے سوئچ کرو",
+    "Przełącz na wideo", "Mudar para vídeo", "Comută la video", "Переключиться на видеорежим", "Prepnúť na video", "Preklopi na videoposnetek",
+    "Pređi na video sadržaj", "Växla till video", "Badili utumie video", "வீடியோவுக்கு மாற்று", "వీడియోకి మారండి", "สลับเป็นวิดีโอ", "Videoya geç",
+    "Перейти на відео", "ویڈیو پر سوئچ کریں", "Chuyển sang phát video", "切换至视频", "切換至影片", "Shintshela kuvidiyo",
+];
+
+const TRIES: u8 = 3; // pedidos de video por musica
 const POPUP: i32 = (WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as i32;
 fn rect(h: HWND) -> Option<RECT> { let mut r = RECT::default(); unsafe { GetWindowRect(h, &mut r).ok()? }; Some(r) }
 /// Janela do Spotify sem os botoes de minimizar e maximizar.
@@ -133,13 +148,13 @@ impl Finder {
     fn new(end: Receiver<()>, w: i32, h: i32) -> Result<Finder> {
         unsafe {
             let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-            let named = PAGES.iter().map(|n| ui.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(*n)).map(Some)).collect::<Result<Vec<_>>>()?;
-            let page = ui.CreateOrConditionFromNativeArray(&named)?;
+            let any = |names: &[&str]| ui.CreateOrConditionFromNativeArray(&names.iter().map(|n| ui.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(*n)).map(Some)).collect::<Result<Vec<_>>>()?);
+            let (page, to_video) = (any(&PAGES)?, any(&TO_VIDEO)?);
             let press = ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_ButtonControlTypeId.0))?;
             let cache = ui.CreateCacheRequest()?;
             cache.AddProperty(UIA_NamePropertyId)?;
             cache.AddProperty(UIA_ClassNamePropertyId)?;
-            Ok(Finder { walk: ui.RawViewWalker()?, ui, page, press, cache, names: regex_lite::Regex::new(BUTTON).map_err(|_| Error::empty())?, end, w, h, mini: HWND::default(), was: RECT::default() })
+            Ok(Finder { walk: ui.RawViewWalker()?, ui, page, to_video, press, cache, names: regex_lite::Regex::new(BUTTON).map_err(|_| Error::empty())?, end, w, h, mini: HWND::default(), was: RECT::default() })
         }
     }
 
@@ -152,6 +167,7 @@ impl Finder {
         // guardado por uma execucao encerrada a forca: volta ao normal se o clipe nao for ligado logo
         self.mini = parked();
         let mut n = 0u32;
+        let (mut song, mut tries, mut last) = (String::new(), 0, Instant::now());
         while !self.over(500) {
             let (want, look) = { let s = shared.lock().unwrap(); (s.want, s.look) };
             idle = if want { 0 } else { idle + 1 };
@@ -170,7 +186,14 @@ impl Finder {
                     let b = if Some(h) == mini { self.mini_page(h).and_then(|p| self.player(p, 6)) } else { self.frame(h) };
                     if let Some(b) = b && let Some(s) = self.measure(h, &b) { (found, spot) = (Some((h, b)), Some(s)); break }
                 }
+                // depois de uma musica sem clipe o Spotify fica no audio, mesmo quando a seguinte tem: pede o video de novo.
+                // Poucas vezes por musica, e nenhuma depois que ele apareceu: quem voltar para o audio fica no audio
+                let m = media::snap();
+                let now = format!("{}\t{}", m.title, m.artist);
+                if now != song { (song, tries) = (now, 0) }
+                if spot.is_none() && lost >= 2 && m.playing && tries < TRIES && (tries == 0 || last.elapsed() > Duration::from_secs(6)) && self.ask_video(mini) { (tries, last) = (tries + 1, Instant::now()) }
             }
+            if spot.is_some() && tries > 0 { tries = TRIES }
             // uma vez por video: se a pessoa fechar o miniplayer, fica fechado
             if spot.is_some() && !tried {
                 tried = true;
@@ -183,6 +206,28 @@ impl Finder {
         }
         shared.lock().unwrap().spot = None;
         self.give_back();
+    }
+
+    /// Aperta "Mudar para video". false se o botao nao existe: a musica nao tem clipe ou ja esta no video.
+    fn ask_video(&self, mini: Option<HWND>) -> bool {
+        unsafe {
+            for h in mini.map_or_else(windows, |m| vec![m]) {
+                let Ok(all) = self.ui.ElementFromHandle(h).and_then(|e| e.FindAll(TreeScope_Descendants, &self.to_video)) else { continue };
+                for i in 0..all.Length().unwrap_or(0) {
+                    let Ok(press) = all.GetElement(i).and_then(|b| b.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)) else { continue };
+                    let front = GetForegroundWindow();
+                    if press.Invoke().is_err() { continue }
+                    // se o Spotify pegar o foco, ele volta para onde a pessoa estava
+                    for _ in 0..20 {
+                        if self.over(25) { break }
+                        let f = GetForegroundWindow();
+                        if f != front && windows().contains(&f) { focus(front); break }
+                    }
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn mini_page(&self, h: HWND) -> Option<IUIAutomationElement> { unsafe { self.ui.ElementFromHandle(h).ok()?.FindFirst(TreeScope_Descendants, &self.page).ok() } }
