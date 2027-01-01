@@ -35,7 +35,7 @@ fn read(file: &str) -> String {
 }
 
 fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
-    let m = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * t) as u8;
+    let m = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * t).round().clamp(0.0, 255.0) as u8;
     Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
 }
 
@@ -52,7 +52,7 @@ fn current() -> (String, String) {
     let looks = read("windows-looks.txt");
     // tab + nome = estilo pronto; sem tab = aparencia salva em themes.txt (nome, estilo, opacidade, cores)
     let find = |key: &str| -> Option<(String, String)> {
-        let name = looks.lines().filter_map(|l| l.split_once('=')).filter(|p| p.0 == key).next_back()?.1;
+        let name = looks.lines().filter_map(|l| l.split_once('=')).rfind(|p| p.0.trim() == key)?.1;
         if let Some(ready) = name.strip_prefix('\t') { return palette(ready).map(|_| (ready.into(), String::new())) }
         if name.is_empty() { return None }
         read("themes.txt").lines().map(|l| l.split('\t').collect::<Vec<_>>()).find(|p| p.len() >= 3 && p[0] == name)
@@ -75,11 +75,12 @@ pub fn load() -> Theme {
     let mut style = style.trim().to_lowercase();
     if style == "macos" { style = "oxid".into() }
     if palette(&style).is_none() { style = "normal".into() }
-    let square = style == "win98" || match read("corners.txt").as_str() { "round" => false, "square" => true, _ => style == "terminal" };
+    let square = style == "win98" || match read("corners.txt").to_lowercase().as_str() { "round" => false, "square" => true, _ => style == "terminal" };
     let p = palette(if style == "oxid" && oxid_light() { "oxid-light" } else { &style }).unwrap();
     let mut own = [None; 6];
     for (k, v) in colors.split(['\n', ';']).filter_map(|s| s.split_once('=')) {
-        if let (Some(i), 6, Ok(c)) = (NAMES.iter().position(|n| *n == k.trim()), v.trim().len(), u32::from_str_radix(v.trim(), 16)) { own[i] = Some(rgb(c)) }
+        let hex = v.trim().trim_start_matches('#');
+        if let (Some(i), 6, Ok(c)) = (NAMES.iter().position(|n| *n == k.trim()), hex.len(), u32::from_str_radix(hex, 16)) { own[i] = Some(rgb(c)) }
     }
     let (bg, text) = (own[0].unwrap_or(p[0]), own[4].unwrap_or(p[4]));
     let derive = own[0].is_some() || own[4].is_some(); // mesma regra da barra

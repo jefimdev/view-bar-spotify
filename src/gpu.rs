@@ -13,9 +13,9 @@ pub struct V { pub p: [f32; 4], pub uv: [f32; 2], pub e: f32 }
 pub struct Const { pub cold: [f32; 4], pub hot: [f32; 4], pub mid: [f32; 4], pub t: [f32; 4], pub k: [f32; 4] }
 
 #[derive(Clone, Copy)]
-pub enum Fx { Neon, Flame, Chrome, Smoke, Liquid, Fog, Image, Flat, Veil, Wave, Face }
+pub enum Fx { Neon, Flame, Chrome, Smoke, Liquid, Fog, Image, Flat, Veil, Face }
 macro_rules! cso { ($($n:literal),*) => { [$(include_bytes!(concat!("../fx/", $n, ".cso")) as &[u8]),*] } }
-static CODE: [&[u8]; 11] = cso!["neon", "flame", "chrome", "smoke", "liquid", "fog", "image", "flat", "veil", "wave", "face"];
+static CODE: [&[u8]; 10] = cso!["neon", "flame", "chrome", "smoke", "liquid", "fog", "image", "flat", "veil", "face"];
 
 pub struct Tex { tex: ID3D11Texture2D, pub srv: ID3D11ShaderResourceView, pub w: u32, pub h: u32 }
 /// Alvo de desenho que depois vira imagem; com msaa, as bordas saem lisas.
@@ -30,7 +30,7 @@ pub struct Gpu {
     pub dev: ID3D11Device, ctx: ID3D11DeviceContext, pub g: Gfx, d2: ID2D1DeviceContext,
     swap: IDXGISwapChain1, back: ID3D11RenderTargetView, comp: IDCompositionDevice, visual: IDCompositionVisual,
     vs: ID3D11VertexShader, ps: Vec<ID3D11PixelShader>, layout: ID3D11InputLayout, vb: ID3D11Buffer, cb: ID3D11Buffer, blend: ID3D11BlendState, solid: ID3D11BlendState, smp: ID3D11SamplerState, rast: ID3D11RasterizerState,
-    pub w: u32, pub h: u32,
+    pub w: u32, pub h: u32, lost: std::cell::Cell<bool>,
 }
 
 fn made<T>(f: impl FnOnce(Option<*mut Option<T>>) -> Result<()>) -> Result<T> { let mut o = None; f(Some(&mut o))?; o.ok_or_else(Error::empty) }
@@ -73,7 +73,7 @@ impl Gpu {
             let (blend, solid) = (mix(true)?, mix(false)?);
             let smp = made(|o| dev.CreateSamplerState(&D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR, AddressU: D3D11_TEXTURE_ADDRESS_CLAMP, AddressV: D3D11_TEXTURE_ADDRESS_CLAMP, AddressW: D3D11_TEXTURE_ADDRESS_CLAMP, MaxLOD: f32::MAX, ..Default::default() }, o))?;
             let rast = made(|o| dev.CreateRasterizerState(&D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, DepthClipEnable: true.into(), MultisampleEnable: true.into(), ..Default::default() }, o))?;
-            Ok(Gpu { dev, ctx, g, d2, swap, back, comp, visual, vs, ps, layout, vb, cb, blend, solid, smp, rast, w, h })
+            Ok(Gpu { dev, ctx, g, d2, swap, back, comp, visual, vs, ps, layout, vb, cb, blend, solid, smp, rast, w, h, lost: std::cell::Cell::new(false) })
         }
     }
 
@@ -100,7 +100,7 @@ impl Gpu {
     pub fn surface(t: &Target) -> Option<IUnknown> { t.tex.tex.cast().ok() }
 
     pub fn sprite(&self, w: f64, h: f64, scale: f64, mips: bool) -> Result<Sprite> {
-        let (pw, ph) = ((w * scale).ceil().max(1.0) as u32, (h * scale).ceil().max(1.0) as u32);
+        let (pw, ph) = (((w * scale).ceil().max(1.0) as u32).min(16384), ((h * scale).ceil().max(1.0) as u32).min(16384));
         let tex = self.view(self.texture(pw, ph, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, mips, 1, None)?, pw, ph)?;
         let bmp = unsafe {
             let s: IDXGISurface = if mips {
@@ -121,9 +121,11 @@ impl Gpu {
             self.d2.SetTransform(&windows_numerics::Matrix3x2::identity());
             self.d2.Clear(Some(&D2D1_COLOR_F::default()));
             draw(&self.g);
-            let _ = self.d2.EndDraw(None, None);
+            if self.d2.EndDraw(None, None).is_err() {
+                self.lost.set(true);
+            }
             self.d2.SetTarget(None);
-            if s.mips && let Ok(from) = s.bmp.GetSurface().and_then(|s| s.cast::<ID3D11Texture2D>()) {
+            if s.mips && !self.lost.get() && let Ok(from) = s.bmp.GetSurface().and_then(|s| s.cast::<ID3D11Texture2D>()) {
                 self.ctx.CopySubresourceRegion(&s.tex.tex, 0, 0, 0, 0, &from, 0, None);
                 self.ctx.GenerateMips(&s.tex.srv);
             }
@@ -160,10 +162,10 @@ impl Gpu {
         unsafe {
             let x = &self.ctx;
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            if x.Map(&self.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).is_err() { return }
+            if x.Map(&self.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).is_err() { self.lost.set(true); return }
             std::ptr::copy_nonoverlapping(v.as_ptr(), m.pData as *mut V, v.len());
             x.Unmap(&self.vb, 0);
-            if x.Map(&self.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).is_err() { return }
+            if x.Map(&self.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).is_err() { self.lost.set(true); return }
             *(m.pData as *mut Const) = *c;
             x.Unmap(&self.cb, 0);
             x.OMSetBlendState(if over { &self.blend } else { &self.solid }, None, u32::MAX);
@@ -175,13 +177,22 @@ impl Gpu {
     }
 
     /// Mostra o quadro. Erro = a placa de video reiniciou.
-    pub fn show(&self) -> Result<()> { unsafe { self.swap.Present(0, DXGI_PRESENT::default()).ok() } }
+    pub fn show(&self) -> Result<()> {
+        if self.lost.get() { return Err(Error::empty()) }
+        let res = unsafe { self.swap.Present(0, DXGI_PRESENT::default()).ok() };
+        if res.is_err() { self.lost.set(true); }
+        res
+    }
 
     /// Lugar onde a cena pode aparecer em uma janela.
     pub fn place(&self, h: HWND) -> Result<IDCompositionTarget> { unsafe { self.comp.CreateTargetForHwnd(h, true) } }
     /// Tira a cena de uma janela e poe em outra.
     pub fn move_to(&self, from: Option<&IDCompositionTarget>, to: &IDCompositionTarget) -> Result<()> {
-        unsafe { if let Some(f) = from { f.SetRoot(None)? } to.SetRoot(&self.visual)?; self.comp.Commit() }
+        unsafe {
+            to.SetRoot(&self.visual)?;
+            if let Some(f) = from { let _ = f.SetRoot(None); }
+            self.comp.Commit()
+        }
     }
 
     /// Copia do ultimo quadro, so para os testes.
@@ -201,8 +212,11 @@ impl Gpu {
 }
 
 /// Dois triangulos: cantos na ordem cima-esquerda, cima-direita, baixo-direita, baixo-esquerda.
-pub fn quad(p: [[f32; 4]; 4], uv: [f32; 2]) -> [V; 6] {
-    let t = [[0.0, 0.0], [uv[0], 0.0], uv, [0.0, uv[1]]];
+pub fn quad_uv(p: [[f32; 4]; 4], u0: f32, v0: f32, u1: f32, v1: f32) -> [V; 6] {
+    let t = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
     [0, 1, 2, 0, 2, 3].map(|i| V { p: p[i], uv: t[i], e: 0.0 })
+}
+pub fn quad(p: [[f32; 4]; 4], uv: [f32; 2]) -> [V; 6] {
+    quad_uv(p, 0.0, 0.0, uv[0], uv[1])
 }
 pub fn full(uv: [f32; 2]) -> [V; 6] { quad([[-1.0, 1.0, 0.0, 1.0], [1.0, 1.0, 0.0, 1.0], [1.0, -1.0, 0.0, 1.0], [-1.0, -1.0, 0.0, 1.0]], uv) }

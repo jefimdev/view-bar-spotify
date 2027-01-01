@@ -7,19 +7,63 @@ const RANGE: f64 = 64.0;
 const ROUND: f32 = 30.0;
 
 /// Tira "(feat. ...)", "- Remastered" e parecidos, que so diminuiriam a letra.
+fn is_technical_suffix(raw: &str) -> bool {
+    let low = raw.trim().to_lowercase();
+    if low.is_empty() { return false }
+    // Whole-word / exact-phrase checks so real titles like "(Credit)", "(Soft Rain)", "(1999)", "(20 Questions)" stay intact.
+    const EXACT: [&str; 12] = [
+        "hd", "hq", "4k", "explicit", "clean", "mono", "stereo",
+        "audio", "video", "lyrics", "visualizer", "remaster",
+    ];
+    const PHRASES: [&str; 12] = [
+        "feat.", "feat ", "ft.", "ft ", "featuring ", "radio edit", "extended mix",
+        "official video", "official audio", "lyric video", "bonus track", "remastered",
+    ];
+    if EXACT.contains(&low.as_str()) { return true }
+    let year_remaster = low.split_once(' ')
+        .filter(|(y, _)| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()))
+        .is_some_and(|(_, rest)| rest.starts_with("remaster"));
+    if year_remaster || low.starts_with("prod.") || low.starts_with("prod ") { return true }
+    PHRASES.iter().any(|p| low == p.trim() || low.starts_with(p) || low.ends_with(&format!(" {}", p.trim())) || low.contains(&format!(" {p}")))
+}
+
 fn short(title: &str) -> String {
     let mut s = String::new();
-    let mut close = None;
+    let mut stack: Vec<char> = Vec::new();
+    let mut buf = String::new();
     let chars: Vec<char> = title.chars().collect();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if close.is_none() && (c == '(' || c == '[') && chars[i..].iter().any(|c| matches!(c, ')' | ']')) { close = Some(()); while s.ends_with(' ') { s.pop(); } }
-        if close.is_none() { s.push(c) }
-        if matches!(c, ')' | ']') { close = None }
+        if c == '(' || c == '[' {
+            if stack.is_empty() { buf.clear(); }
+            stack.push(if c == '(' { ')' } else { ']' });
+            buf.push(c);
+        } else if !stack.is_empty() {
+            buf.push(c);
+            if stack.last() == Some(&c) {
+                stack.pop();
+                if stack.is_empty() {
+                    let inner = &buf[1..buf.len() - 1];
+                    if is_technical_suffix(inner) {
+                        while s.ends_with(' ') { s.pop(); }
+                    } else {
+                        s.push_str(&buf);
+                    }
+                    buf.clear();
+                }
+            }
+        } else {
+            s.push(c);
+        }
         i += 1;
     }
-    for dash in [" - ", " – "] { if let Some(p) = s.find(dash) { s.truncate(p) } }
+    if !buf.is_empty() { s.push_str(&buf); }
+    for dash in [" - ", " – ", " — "] {
+        if let Some(p) = s.rfind(dash) && is_technical_suffix(&s[p + dash.len()..]) {
+            s.truncate(p);
+        }
+    }
     let s = s.trim();
     let s = if s.is_empty() { title } else { s };
     if s.chars().count() <= 44 { return s.into() }
@@ -56,7 +100,7 @@ pub fn make(title: &str, round: bool) -> windows::core::Result<Pic> {
             g.write(&t, (W as f64 - w) / 2.0 - x, (H as f64 - h) / 2.0 - y, WHITE, 1.0, true);
         }
     })?;
-    let mut ink: Vec<f32> = s.px().chunks_exact(4).map(|p| p[0] as f32 / 255.0).collect();
+    let mut ink: Vec<f32> = s.px().as_chunks::<4>().0.iter().map(|p| p[0] as f32 / 255.0).collect();
     drop(s);
     if round {
         // engorda 6 px, com os cantos redondos
@@ -147,12 +191,18 @@ mod tests {
         assert_eq!(short("Midnight Circuit (Extended Mix)"), "Midnight Circuit");
         assert_eq!(short("Song [feat. X] - 2011 Remastered"), "Song");
         assert_eq!(short("(You)"), "(You)");
+        assert_eq!(short("Song (Live) — Official Video"), "Song (Live)");
+        assert_eq!(short("Track (Acoustic) - 2020 Remastered"), "Track (Acoustic)");
+        assert_eq!(short("Track (Credit)"), "Track (Credit)");
+        assert_eq!(short("Track (Soft Rain)"), "Track (Soft Rain)");
+        assert_eq!(short("Track (1999)"), "Track (1999)");
+        assert_eq!(short("Track - Left Behind"), "Track - Left Behind");
         assert!(short(&"palavra ".repeat(12)).chars().count() <= 44);
     }
     #[test]
     fn map() {
         let p = make("Neon", true).unwrap();
         assert_eq!((p.px[2], p.px.len()), (0, W * H * 4)); // canto: longe da letra
-        assert!(p.px.chunks_exact(4).any(|p| p[2] > 160)); // miolo da letra
+        assert!(p.px.as_chunks::<4>().0.iter().any(|p| p[2] > 160)); // miolo da letra
     }
 }

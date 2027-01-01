@@ -11,7 +11,10 @@ pub struct Surface { dc: HDC, bmp: HBITMAP, old: HGDIOBJ, bits: *const u8, pub w
 impl Surface {
     pub fn dc(&self) -> HDC { self.dc }
     /// Os pixels, em BGRA.
-    pub fn px(&self) -> &[u8] { unsafe { let _ = GdiFlush(); std::slice::from_raw_parts(self.bits, (self.w * self.h * 4) as usize) } }
+    pub fn px(&self) -> &[u8] {
+        if self.bits.is_null() || self.w <= 0 || self.h <= 0 { return &[] }
+        unsafe { let _ = GdiFlush(); std::slice::from_raw_parts(self.bits, (self.w as usize).saturating_mul(self.h as usize).saturating_mul(4)) }
+    }
     pub fn new(w: i32, h: i32) -> Result<Surface> {
         unsafe {
             let dc = CreateCompatibleDC(None);
@@ -23,9 +26,9 @@ impl Surface {
             }
         }
     }
-    pub fn show(&self, h: HWND, x: i32, y: i32, alpha: f64) {
+    pub fn show(&self, h: HWND, x: i32, y: i32, alpha: f64) -> bool {
         let b = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
-        unsafe { let _ = UpdateLayeredWindow(h, None, Some(&POINT { x, y }), Some(&SIZE { cx: self.w, cy: self.h }), Some(self.dc), Some(&POINT::default()), COLORREF(0), Some(&b), ULW_ALPHA); }
+        unsafe { UpdateLayeredWindow(h, None, Some(&POINT { x, y }), Some(&SIZE { cx: self.w, cy: self.h }), Some(self.dc), Some(&POINT::default()), COLORREF(0), Some(&b), ULW_ALPHA).is_ok() }
     }
 }
 impl Drop for Surface { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); } } }
@@ -69,17 +72,17 @@ impl Gfx {
         }
     }
 
-    pub fn brush(&self, c: Rgb, a: f64) -> ID2D1SolidColorBrush { unsafe { self.rt.CreateSolidColorBrush(&col(c, a), None).expect("brush") } }
+    pub fn brush(&self, c: Rgb, a: f64) -> Option<ID2D1SolidColorBrush> { unsafe { self.rt.CreateSolidColorBrush(&col(c, a), None).ok() } }
 
     pub fn rect(&self, r: D2D_RECT_F, radius: f64, c: Rgb, a: f64) {
         if a <= 0.0 { return }
-        let b = self.brush(c, a);
+        let Some(b) = self.brush(c, a) else { return };
         unsafe { if radius > 0.0 { self.rt.FillRoundedRectangle(&round(r, radius), &b) } else { self.rt.FillRectangle(&r, &b) } }
     }
 
     pub fn border(&self, r: D2D_RECT_F, radius: f64, c: Rgb, a: f64) {
         let r = D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 };
-        let b = self.brush(c, a);
+        let Some(b) = self.brush(c, a) else { return };
         unsafe { self.rt.DrawRoundedRectangle(&round(r, (radius - 0.5).max(0.0)), &b, 1.0, None) }
     }
 
@@ -108,7 +111,7 @@ impl Gfx {
     pub fn line(&self, r: D2D_RECT_F, radius: f64, b: Option<ID2D1Brush>, w: f64) {
         let h = w as f32 / 2.0;
         let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
-        if let Some(b) = b { unsafe { self.rt.DrawRoundedRectangle(&round(r, radius - w / 2.0), &b, w as f32, None) } }
+        if let Some(b) = b { unsafe { self.rt.DrawRoundedRectangle(&round(r, (radius - w / 2.0).max(0.0)), &b, w as f32, None) } }
     }
 
 
@@ -142,6 +145,7 @@ impl Gfx {
         if alpha <= 0.0 { return }
         unsafe {
             let s = b.GetSize();
+            if s.width <= 0.0 || s.height <= 0.0 { return }
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let k = (w / s.width).max(h / s.height);
             let m = Matrix3x2 { m11: k, m12: 0.0, m21: 0.0, m22: k, m31: r.left + (w - s.width * k) / 2.0, m32: r.top + (h - s.height * k) / 2.0 };
@@ -152,7 +156,7 @@ impl Gfx {
     }
 
     pub fn shape(&self, g: &ID2D1PathGeometry, x: f64, y: f64, k: f64, c: Rgb, a: f64, stroke: Option<f64>) {
-        let b = self.brush(c, a);
+        let Some(b) = self.brush(c, a) else { return };
         let m = Matrix3x2 { m11: k as f32, m12: 0.0, m21: 0.0, m22: k as f32, m31: x as f32, m32: y as f32 };
         self.moved(m, || unsafe { match stroke { Some(w) => self.rt.DrawGeometry(g, &b, w as f32, &self.round), None => self.rt.FillGeometry(g, &b, None) } });
     }
@@ -272,8 +276,7 @@ impl Gfx {
     }
 
     pub fn write(&self, t: &Option<Text>, x: f64, y: f64, c: Rgb, a: f64, whole: bool) {
-        if let Some(t) = t && a > 0.0 {
-            let b = self.brush(c, a);
+        if let Some(t) = t && a > 0.0 && let Some(b) = self.brush(c, a) {
             unsafe { self.rt.DrawTextLayout(pt(x, y), if whole { &t.full } else { &t.cut }, &b, D2D1_DRAW_TEXT_OPTIONS_CLIP) }
         }
     }
@@ -327,6 +330,6 @@ impl Text {
 }
 
 fn round(r: D2D_RECT_F, radius: f64) -> D2D1_ROUNDED_RECT {
-    let m = (radius as f32).min((r.right - r.left) / 2.0).min((r.bottom - r.top) / 2.0);
+    let m = (radius.max(0.0) as f32).min(((r.right - r.left) / 2.0).max(0.0)).min(((r.bottom - r.top) / 2.0).max(0.0));
     D2D1_ROUNDED_RECT { rect: r, radiusX: m, radiusY: m }
 }

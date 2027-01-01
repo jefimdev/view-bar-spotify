@@ -1,5 +1,11 @@
 target/
 settings.ini
+settings.ini.novo
+settings.*.tmp
+presets.ini
+diag.txt
 errors.log
+cache/
+covers/
 dist/
 /app/

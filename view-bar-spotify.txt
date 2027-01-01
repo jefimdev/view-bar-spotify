@@ -1,7 +1,7 @@
 # name: View Bar Spotify
 # author: jefimdev
 # github: https://github.com/jefimdev
-# description: now-playing widget for the WinRust taskbar, with controls, progress, volume and album art
+# description: now-playing widget and 3D desktop backdrop with lyrics, video and audio reactivity for WinRust
 startup View Bar Spotify = "%LOCALAPPDATA%\WinRust\spotify-widget\view-bar-spotify.exe"
 command View Bar Spotify: open = "%LOCALAPPDATA%\WinRust\spotify-widget\view-bar-spotify.exe"
 command View Bar Spotify: Glass style = "%LOCALAPPDATA%\WinRust\spotify-widget\view-bar-spotify.exe" --style glass

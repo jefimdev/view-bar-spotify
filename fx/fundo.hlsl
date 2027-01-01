@@ -94,10 +94,10 @@ float4 chrome(V v) : SV_Target
     float2 r = n * (1 + nz) + tilt * 0.35 + float2(sin(t * 0.4) * 0.12, cos(t * 0.33) * 0.08);
     float key = smoothstep(0.42, 0.6, -r.y + r.x * -0.35) * smoothstep(1.5, 1.05, -r.y);
     float strip = smoothstep(0.5, 0.56, r.y + r.x * 0.2) * smoothstep(0.82, 0.74, r.y + r.x * 0.2);
-    float rim = pow(1 - nz, 2.2);
+    float rim = pow(max(1 - nz, 0.0001), 2.2);
     float3 deep = cold.rgb * 0.42, base = lerp(deep, cold.rgb * 1.08, saturate(0.62 - r.y * 0.55));
     float3 c = base + key * 0.72 + strip * lerp(cold.rgb, float3(1, 1, 1), 0.5) * 0.4 + rim * lerp(hot.rgb, float3(1, 1, 1), 0.3) * 0.75;
-    float glint = pow(saturate(1 - length(r - float2(-0.35 + 0.1 * sin(t * 0.7), -0.72))), 9);
+    float glint = pow(max(saturate(1 - length(r - float2(-0.35 + 0.1 * sin(t * 0.7), -0.72))), 0.0001), 9);
     c += glint * 1.6;
     float3 side = lerp(hot.rgb * 0.35, lerp(hot.rgb, float3(1, 1, 1), 0.35), depth);
     float3 glow = lerp(cold.rgb, hot.rgb, 0.35) * exp(-max(-d, 0) / (16 + 18 * pulse)) * (0.32 + 0.5 * pulse) * edge(uv);
@@ -178,19 +178,6 @@ float4 veil(V v) : SV_Target
     float ta = c.a * k.z, fa = saturate((length((v.uv - 0.5) / float2(0.78, 0.82)) - 0.45) / 0.55) * 0.667 * k.w;
     float4 o = float4(c.rgb * ta, ta + k.y * (1 - ta));
     return float4(o.rgb * (1 - fa), fa + o.a * (1 - fa));
-}
-
-// As 34 ondas do painel; k.y = quanto elas se mexem.
-float4 wave(V v) : SV_Target
-{
-    const float slot = 434.0 / 33;
-    float2 p = v.uv * float2(452, 72) - 6;
-    float i = clamp(floor((p.x + (slot - 6) / 2) / slot), 0, 33);
-    float centre = 1 - abs(i - 16.5) / 24, w = 0.5 + 0.5 * sin(t * (1.6 + fmod(i, 5) * 0.35) + i * 1.1);
-    float h = 60 * (0.08 + (0.16 + 0.76 * w) * centre * k.y);
-    float2 q = abs(p - float2(i * slot + 3, 30)) - float2(0, max(h / 2 - 3, 0));
-    float d = length(max(q, 0)) - 3;
-    return float4(cold.rgb, 1) * saturate(0.5 - d / fwidth(p.x)) * k.x;
 }
 
 // Face do bloco: a capa, ou um degrade enquanto ela nao chega (k.y = 0), com um brilho no canto. k.zw = corte da imagem.

@@ -21,28 +21,70 @@ fn parse(text: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
             "ctrl" => mods |= MOD_CONTROL,
             "shift" => mods |= MOD_SHIFT,
             "win" => mods |= MOD_WIN,
-            p => key = match p {
-                "up" => 0x26, "down" => 0x28, "left" => 0x25, "right" => 0x27, "home" => 0x24, "end" => 0x23,
-                "pageup" => 0x21, "pagedown" => 0x22, "insert" => 0x2D, "delete" => 0x2E, "space" => 0x20,
-                "add" => 0x6B, "subtract" => 0x6D, "oemplus" => 0xBB, "oemminus" => 0xBD, "oemcomma" => 0xBC, "oemperiod" => 0xBE,
-                _ if p.len() == 1 && p.as_bytes()[0].is_ascii_alphanumeric() => p.to_uppercase().as_bytes()[0] as u32,
-                _ => p.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n)).map(|n| 0x6F + n)?,
+            p => {
+                // Reject multiple non-modifier keys (e.g. "Ctrl+A+B").
+                if key != 0 { return None }
+                key = match p {
+                    "up" => 0x26, "down" => 0x28, "left" => 0x25, "right" => 0x27, "home" => 0x24, "end" => 0x23,
+                    "pageup" => 0x21, "pagedown" => 0x22, "insert" => 0x2D, "delete" => 0x2E, "space" => 0x20,
+                    "add" => 0x6B, "subtract" => 0x6D, "oemplus" => 0xBB, "oemminus" => 0xBD, "oemcomma" => 0xBC, "oemperiod" => 0xBE,
+                    _ if p.len() == 1 && p.as_bytes()[0].is_ascii_alphanumeric() => p.to_uppercase().as_bytes()[0] as u32,
+                    _ => p.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n)).map(|n| 0x6F + n)?,
+                };
             },
         }
     }
     (mods.0 != 0 && key != 0).then_some((mods, key))
 }
 
-/// 1 = esconder/mostrar, 2 = mais volume, 3 = menos volume.
+static FAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn failed() -> Vec<String> {
+    FAILED.lock().map(|f| f.clone()).unwrap_or_default()
+}
+
+/// 1 = hide/show, 2 = volume up, 3 = volume down.
+/// Optional (registered only when explicitly set in settings.ini):
+/// 4 = backdrop, 5 = lyrics, 6 = music tunnel, 7 = sync +50 ms, 8 = sync -50 ms.
 pub fn start(h: HWND) {
+    let mut conflicts = Vec::new();
     unsafe {
-        for id in 1..=3 { let _ = UnregisterHotKey(Some(h), id); }
-        if !settings::hotkeys() { return }
+        for id in 1..=8 { let _ = UnregisterHotKey(Some(h), id); }
+        if !settings::hotkeys() {
+            if let Ok(mut f) = FAILED.lock() { f.clear(); }
+            return;
+        }
         let toggle = if types(b'S' as u32) { "Ctrl+Alt+Home" } else { "Ctrl+Alt+S" };
         for (id, name, normal) in [(1, "hotkey_toggle", toggle), (2, "hotkey_volume_up", "Ctrl+Alt+Up"), (3, "hotkey_volume_down", "Ctrl+Alt+Down")] {
-            if let Some((m, k)) = parse(&settings::text(name).unwrap_or(normal.into())) { let _ = RegisterHotKey(Some(h), id, m, k); }
+            let flags = if id == 1 { MOD_NOREPEAT } else { HOT_KEY_MODIFIERS(0) };
+            let raw = settings::text(name).unwrap_or(normal.into());
+            match parse(&raw) {
+                Some((m, k)) => {
+                    if RegisterHotKey(Some(h), id, m | flags, k).is_err() {
+                        conflicts.push(format!("{name}={raw}"));
+                    }
+                }
+                None => conflicts.push(format!("{name}={raw} (invalid)")),
+            }
+        }
+        for (id, name) in [(4, "hotkey_backdrop"), (5, "hotkey_lyrics"), (6, "hotkey_tunnel"), (7, "hotkey_sync_up"), (8, "hotkey_sync_down")] {
+            let flags = if matches!(id, 4..=6) { MOD_NOREPEAT } else { HOT_KEY_MODIFIERS(0) };
+            if let Some(raw) = settings::text(name) {
+                match parse(&raw) {
+                    Some((m, k)) => {
+                        if RegisterHotKey(Some(h), id, m | flags, k).is_err() {
+                            conflicts.push(format!("{name}={raw}"));
+                        }
+                    }
+                    None => conflicts.push(format!("{name}={raw} (invalid)")),
+                }
+            }
         }
     }
+    if !conflicts.is_empty() {
+        crate::log(&format!("hotkey conflict: {}", conflicts.len()));
+    }
+    if let Ok(mut f) = FAILED.lock() { *f = conflicts; }
 }
 
 #[cfg(test)]
@@ -54,5 +96,6 @@ mod tests {
         assert_eq!(parse("ctrl + F5"), Some((MOD_CONTROL, 0x74)));
         assert_eq!(parse("S"), None);
         assert_eq!(parse("Ctrl+Nada"), None);
+        assert_eq!(parse("Ctrl+A+B"), None);
     }
 }

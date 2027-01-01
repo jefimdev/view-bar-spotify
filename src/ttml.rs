@@ -137,12 +137,15 @@ impl Voice {
             if start < first || stop <= start || end.is_some_and(|t| stop > t) {
                 return Some((first, self.plain));
             }
-            if let Some(t) = last
-                && t < start
-            {
-                line.push_str(&mark(t))
+            if let Some(t) = last && t < start {
+                line.push_str(&mark(t));
             }
-            line.push_str(&mark(start));
+            let clamped_start = last.map_or(start, |t| start.max(t));
+            if clamped_start >= stop {
+                line.push_str(&s);
+                continue;
+            }
+            line.push_str(&mark(clamped_start));
             line.push_str(&s);
             last = Some(stop);
         }
@@ -155,7 +158,7 @@ fn visit(
     node: &IXmlNode,
     voices: &mut Vec<Voice>,
     voice: usize,
-    stamp: Option<(i64, i64)>,
+    stamp: (Option<i64>, Option<i64>),
     timed_text: bool,
 ) -> Result<()> {
     let nodes = node.ChildNodes()?;
@@ -165,7 +168,7 @@ fn visit(
         match name.rsplit(':').next().unwrap_or("") {
             "#text" | "#cdata-section" => voices[voice].push(
                 &n.InnerText()?.to_string_lossy(),
-                if timed_text { stamp } else { None },
+                if timed_text { stamp.0.zip(stamp.1) } else { None },
             ),
             "span" => {
                 let role = role(&n);
@@ -179,20 +182,25 @@ fn visit(
                 // A background vocal has its own time window and can extend
                 // beyond the paragraph's lead vocal.
                 let parent = if background && voice == 0 {
-                    None
+                    (None, None)
                 } else {
                     stamp
                 };
-                let begin = ticks(&attr(&n, "begin"));
-                let start = begin.or_else(|| parent.map(|window| window.0));
+                let start = ticks(&attr(&n, "begin")).or(parent.0);
                 let end = ticks(&attr(&n, "end"))
                     .or_else(|| start?.checked_add(ticks(&attr(&n, "dur"))?))
-                    .or_else(|| parent.map(|window| window.1));
-                let span = start
-                    .zip(end)
-                    .map(|(a, b)| parent.map_or((a, b), |(lo, hi)| (a.max(lo), b.min(hi))))
-                    .filter(|(a, b)| b > a);
-                if start.zip(end).is_some() && span.is_none() {
+                    .or(parent.1);
+                let clamped_start = match (start, parent.0) {
+                    (Some(a), Some(lo)) => Some(a.max(lo)),
+                    (a, _) => a,
+                };
+                let clamped_end = match (end, parent.1) {
+                    (Some(b), Some(hi)) => Some(b.min(hi)),
+                    (b, _) => b,
+                };
+                if let (Some(a), Some(b)) = (clamped_start, clamped_end)
+                    && b <= a
+                {
                     continue;
                 }
                 let index = if background && voice == 0 {
@@ -205,7 +213,7 @@ fn visit(
                 } else {
                     voice
                 };
-                visit(&n, voices, index, span, true)?;
+                visit(&n, voices, index, (clamped_start, clamped_end), true)?;
             }
             "br" => voices[voice].space = true,
             _ => {}
@@ -231,10 +239,24 @@ impl From<Vec<(i64, String)>> for Vocals {
     }
 }
 
+/// Keeps the process-wide Windows MTA alive across short-lived worker threads so
+/// WinRT activation factories cached by `windows-core` (e.g. `XmlLoadSettings`,
+/// `XmlDocument`, `HttpClient`) are never freed and reused as dangling pointers.
+pub(crate) fn keep_mta_alive() {
+    static MTA: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    let _ = MTA.get_or_init(|| unsafe {
+        match windows::Win32::System::Com::CoIncrementMTAUsage() {
+            Ok(cookie) => cookie.0 as isize,
+            Err(_) => 0,
+        }
+    });
+}
+
 pub fn voices(body: &str) -> Result<Vocals> {
     if body.len() > 2_000_000 {
         return Ok(Vocals::default());
     }
+    keep_mta_alive();
     let opts = XmlLoadSettings::new()?;
     opts.SetProhibitDtd(true)?;
     opts.SetResolveExternals(false)?;
@@ -244,11 +266,24 @@ pub fn voices(body: &str) -> Result<Vocals> {
     doc.LoadXmlWithSettings(&HSTRING::from(body), &opts)?;
     let nodes = doc.SelectNodes(h!("//*[local-name()='body']//*[local-name()='p']"))?;
     let agents = doc.SelectNodes(h!("//*[local-name()='head']//*[local-name()='agent']"))?;
-    let mut opposite_agents = Vec::new();
+    let mut agent_ids = Vec::new();
     for i in 0..agents.Length()?.min(256) {
         let node = agents.Item(i)?;
         let id = attr(&node, "xml:id");
+        if !id.is_empty() && !agent_ids.contains(&id) {
+            agent_ids.push(id);
+        }
+    }
+    let primary_agent = if agent_ids.iter().any(|id| id == "v1") {
+        Some("v1".to_string())
+    } else {
+        agent_ids.iter().find(|id| *id != "v2" && *id != "v2000" && *id != "v1000").cloned()
+    };
+    let mut opposite_agents = Vec::new();
+    for id in agent_ids {
         if id == "v2" || id == "v2000" {
+            opposite_agents.push(id);
+        } else if id != "v1" && id != "v1000" && primary_agent.as_deref() != Some(id.as_str()) {
             opposite_agents.push(id);
         }
     }
@@ -276,7 +311,7 @@ pub fn voices(body: &str) -> Result<Vocals> {
             &n,
             &mut voices,
             usize::from(background),
-            begin.zip(end),
+            (begin, end),
             false,
         )?;
         let earliest_back = voices
@@ -543,6 +578,20 @@ fn separate_background_vocals_keep_timing() -> Result<()> {
         vocals.rows[2].1,
         "<00:01.5000000>Echo <00:02.5000000>two<00:03.5000000>"
     );
+    Ok(())
+}
+
+#[test]
+fn child_duration_inherits_paragraph_begin_without_end() -> Result<()> {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_MULTITHREADED,
+        );
+    }
+    let xml = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1s"><span dur="1s">X</span></p></div></body></tt>"#;
+    let data = voices(xml)?;
+    assert_eq!(data.rows[0].1, "<00:01.0000000>X<00:02.0000000>");
     Ok(())
 }
 

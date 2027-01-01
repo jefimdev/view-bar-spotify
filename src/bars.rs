@@ -7,6 +7,15 @@ use windows::{Win32::{Foundation::*, Graphics::Gdi::*, System::Threading::*, UI:
 #[derive(Clone, Copy)]
 pub struct Bar { pub index: usize, pub hwnd: HWND, pub rect: RECT, pub monitor: RECT, pub tray: i32, pub scale: f64, pub top: bool, pub usable: bool, pub home: bool }
 
+impl Bar {
+    /// True when the bar is a narrow floating dock rather than a full-width taskbar.
+    pub fn is_floating(&self) -> bool {
+        let bar_w = self.rect.right - self.rect.left;
+        let mon_w = self.monitor.right - self.monitor.left;
+        mon_w > 0 && bar_w < mon_w * 4 / 5
+    }
+}
+
 fn find(class: PCWSTR) -> Option<HWND> { unsafe { FindWindowW(class, None).ok() } }
 fn rect(h: HWND) -> Option<RECT> { let mut r = RECT::default(); unsafe { GetWindowRect(h, &mut r).ok()? }; Some(r) }
 
@@ -40,13 +49,19 @@ pub fn get(index: usize) -> Option<Bar> {
     let r = rect(hwnd)?;
     let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f64 / 96.0;
     let mut tray = r.right - (330.0 * scale) as i32;
-    if let Some(t) = shell.and_then(|s| unsafe { FindWindowExW(Some(s), None, w!("TrayNotifyWnd"), None).ok() }).and_then(rect)
-        && t.left > r.left && t.left < r.right { tray = t.left }
     let (mon, m) = monitor(hwnd);
     let home = r.top >= m.top - 2 && r.bottom <= m.bottom + 2;
+    let top = r.top + r.bottom < m.top + m.bottom;
+    // Match by screen edge rather than vertical overlap so an auto-hiding dock sliding into view
+    // resolves the same `tray` anchor from the very first frame (no mid-slide horizontal jump).
+    if index == 0
+        && let Some(t) = shell.and_then(|s| unsafe { FindWindowExW(Some(s), None, w!("TrayNotifyWnd"), None).ok() }).and_then(rect)
+        && t.left > r.left && t.left < r.right
+        && (t.top + t.bottom < m.top + m.bottom) == top
+    { tray = t.left }
     let part = r.bottom > m.top && r.top < m.bottom;
     let usable = unsafe { IsWindowVisible(hwnd).as_bool() } && part && r.right - r.left > r.bottom - r.top && (winrust() || home && !fullscreen(mon, m));
-    Some(Bar { index, hwnd, rect: r, monitor: m, tray, scale, top: r.top + r.bottom < m.top + m.bottom, usable, home })
+    Some(Bar { index, hwnd, rect: r, monitor: m, tray, scale, top, usable, home })
 }
 
 fn fullscreen(mon: HMONITOR, m: RECT) -> bool {
@@ -79,22 +94,38 @@ pub fn move_to(h: HWND, x: i32, y: i32) {
     unsafe { let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
 }
 
-/// Traz para a frente a janela de um programa aberto.
-pub fn focus(process: &str) {
+/// Focus a visible top-level window belonging to `process`, preferring one whose title matches `hint`.
+pub fn focus_matching(process: &str, hint: &str) {
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
         unsafe {
-            let (pids, found) = &mut *(l.0 as *mut (Vec<u32>, Option<HWND>));
+            let (pids, hint, fallback, exact) = &mut *(l.0 as *mut (Vec<u32>, String, Option<HWND>, Option<HWND>));
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
-            if !pids.contains(&pid) || !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) { return true.into() }
-            *found = Some(h);
-            false.into()
+            if !pids.contains(&pid) || !IsWindowVisible(h).as_bool() || !windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(h).as_bool() || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) { return true.into() }
+            let mut cloaked = 0u32;
+            let _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut cloaked as *mut _ as _, size_of::<u32>() as u32);
+            if cloaked != 0 { return true.into() }
+            let len = GetWindowTextLengthW(h);
+            if len <= 0 { return true.into() }
+            if fallback.is_none() { *fallback = Some(h); }
+            if !hint.is_empty() {
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let n = GetWindowTextW(h, &mut buf) as usize;
+                let title = String::from_utf16_lossy(&buf[..n]).to_lowercase();
+                if title.contains(hint.as_str()) {
+                    *exact = Some(h);
+                    return false.into();
+                }
+            } else {
+                return false.into();
+            }
+            true.into()
         }
     }
-    let mut data = (crate::volume::pids(process), None);
+    let mut data = (crate::volume::pids(process), hint.trim().to_lowercase(), None, None);
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut data as *mut _ as isize));
-        if let Some(h) = data.1 {
+        if let Some(h) = data.3.or(data.2) {
             if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
             let _ = SetForegroundWindow(h);
         }
@@ -105,8 +136,10 @@ pub fn focus(process: &str) {
 /// So a faixa da barra e lida, e nada e guardado.
 fn columns(r: RECT, skip: (i32, i32)) -> Option<Vec<bool>> {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 { return None }
     unsafe {
         let screen = GetDC(None);
+        if screen.is_invalid() { return None }
         let mem = CreateCompatibleDC(Some(screen));
         let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let mut bits = std::ptr::null_mut();
@@ -128,23 +161,24 @@ fn columns(r: RECT, skip: (i32, i32)) -> Option<Vec<bool>> {
 
 /// O fundo de cada linha e o tom do meio dela: so conta a coluna com varios pixels longe dele.
 fn used(px: &[u8], w: usize, h: usize, skip_l: i32, skip_r: i32) -> Vec<bool> {
+    if w == 0 || h == 0 || px.len() < w.saturating_mul(h).saturating_mul(4) { return vec![] }
     let inset = h / 6;
     let tone = |x: usize, y: usize| { let i = (y * w + x) * 4; ((px[i] as i32 * 29 + px[i + 1] as i32 * 150 + px[i + 2] as i32 * 77) >> 8) as usize };
     let mut back = vec![0i32; h];
-    for y in inset..h - inset {
+    for y in inset..h.saturating_sub(inset) {
         let mut count = [0usize; 256];
         for x in 0..w { count[tone(x, y)] += 1 }
-        let (mut sum, mut b) = (count[0], 0);
-        while sum <= w / 2 { b += 1; sum += count[b] }
+        let (mut sum, mut b) = (count[0], 0usize);
+        while sum <= w / 2 && b < 255 { b += 1; sum += count[b] }
         back[y] = b as i32;
     }
-    let mut used: Vec<bool> = (0..w).map(|x| {
+        let mut used: Vec<bool> = (0..w).map(|x| {
         if (x as i32) >= skip_l && (x as i32) < skip_r { return false }
         let (mut min, mut max, mut far) = (255, 0, 0);
-        for y in inset..h - inset {
+        for (y, &bg) in back.iter().enumerate().take(h - inset).skip(inset) {
             let v = tone(x, y) as i32;
             (min, max) = (min.min(v), max.max(v));
-            if (v - back[y]).abs() > 30 { far += 1 }
+            if (v - bg).abs() > 30 { far += 1 }
         }
         max - min > 30 && far > h / 12
     }).collect();

@@ -13,7 +13,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check all targets
         run: cargo check --locked --all-targets
+      - name: Clippy check
+        run: cargo clippy --locked --all-targets
       - name: Run unit tests
         run: cargo test --locked
       - name: Build release binary
         run: cargo build --release --locked
+      - name: Verify shaders and package layout
+        shell: pwsh
+        run: |
+          $cso = Get-ChildItem fx -Filter '*.cso' | Sort-Object Name
+          if ($cso.Count -ne 11) { throw "Expected 11 compiled shaders in fx/, found $($cso.Count)" }
+          & ./pack.ps1
+          $zip = 'dist/View-Bar-Spotify.zip'
+          if (-not (Test-Path -LiteralPath $zip)) { throw "pack.ps1 did not produce $zip" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $a = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
+          try {
+            $names = $a.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            foreach ($req in 'View-Bar-Spotify/app/view-bar-spotify.exe', 'View-Bar-Spotify/install.ps1', 'View-Bar-Spotify/view-bar-spotify.txt', 'View-Bar-Spotify/viewbar.cmd', 'View-Bar-Spotify/README.md') {
+              if ($names -notcontains $req) { throw "Missing $req in $zip (got: $($names -join ', '))" }
+            }
+          } finally { $a.Dispose() }
